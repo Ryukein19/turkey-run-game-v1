@@ -1,92 +1,103 @@
-// storage.js — persistence: best score and distance, lifetime corn,
-// completed missions, cosmetic unlocks and the daily seeded run.
-// All localStorage access is guarded so a blocked store never breaks the game.
-const KEY = 'great-farmyard-dash-save-v1';
+// Persistence: best score, best distance, missions and the daily seeded
+// run. Everything lives in localStorage under one key so a fresh browser
+// still remembers yesterday's best escape.
 
-export function blankSave() {
+const KEY = 'dusk-flight-turkey-v1';
+
+function readStore() {
+  try {
+    const raw = localStorage.getItem(KEY);
+    if (!raw) return {};
+    return JSON.parse(raw);
+  } catch (e) {
+    return {};
+  }
+}
+
+function writeStore(store) {
+  try {
+    localStorage.setItem(KEY, JSON.stringify(store));
+  } catch (e) {
+    // Storage may be unavailable (private mode, hosted sandbox); the game
+    // keeps playing and just forgets the best between sessions.
+  }
+}
+
+export function loadBest() {
+  const s = readStore();
   return {
-    bestScore: 0,
-    bestDistance: 0,
-    bestEscape: false,
-    lifetimeCorn: 0,
-    escapes: 0,
-    runs: 0,
-    missionsDone: {},
-    hats: { pilgrim: false, scarf: false, golden: false },
-    dailyBest: {}, // 'YYYY-MM-DD' -> best score on that day's seed
+    score: s.bestScore || 0,
+    distance: s.bestDistance || 0,
+    escapes: s.escapes || 0,
+    totalCorn: s.totalCorn || 0,
+    missionsDone: s.missionsDone || {},
+    dailyBest: (s.daily || {})[todayKey()] || 0,
+    streak: s.streak || 0,
+    lastEscapeDay: s.lastEscapeDay || '',
   };
 }
 
-export function loadSave() {
+export function saveRunResult(result) {
+  const s = readStore();
+  let newBest = false;
+  if (result.score > (s.bestScore || 0)) { s.bestScore = result.score; newBest = true; }
+  if (result.distance > (s.bestDistance || 0)) { s.bestDistance = result.distance; newBest = true; }
+  s.escapes = (s.escapes || 0) + (result.escaped ? 1 : 0);
+  s.totalCorn = (s.totalCorn || 0) + (result.corn || 0);
+  if (result.escaped) {
+    const today = todayKey();
+    const yesterday = dayKeyOffset(-1);
+    s.streak = (s.lastEscapeDay === yesterday) ? (s.streak || 0) + 1 : 1;
+    s.lastEscapeDay = today;
+  }
+  const day = todayKey();
+  s.daily = s.daily || {};
+  if (result.score > (s.daily[day] || 0)) s.daily[day] = result.score;
+  // Prune daily entries older than two weeks so the store never grows.
+  const cutoff = dayKeyOffset(-14);
+  for (const k of Object.keys(s.daily)) if (k < cutoff) delete s.daily[k];
+  s.missionsDone = s.missionsDone || {};
+  for (const m of result.missionsCompleted || []) s.missionsDone[m] = true;
+  writeStore(s);
+  return { newBest, best: loadBest() };
+}
+
+export function todayKey() {
+  const d = new Date();
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+
+export function dayKeyOffset(offsetDays) {
+  const d = new Date(Date.now() + offsetDays * 86400000);
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+
+// A fresh start: clears the stored bests, missions and streak. The game
+// never calls this on its own; it is here so a player can wipe the slate.
+export function resetProgress() {
   try {
-    const raw = localStorage.getItem(KEY);
-    if (!raw) return blankSave();
-    const parsed = JSON.parse(raw);
-    const merged = { ...blankSave(), ...parsed };
-    merged.hats = { ...blankSave().hats, ...(parsed.hats || {}) };
-    merged.missionsDone = { ...(parsed.missionsDone || {}) };
-    merged.dailyBest = { ...(parsed.dailyBest || {}) };
-    return merged;
+    localStorage.removeItem(KEY);
   } catch (e) {
-    return blankSave();
+    // Nothing to clear if storage is unavailable.
   }
 }
 
-export function writeSave(save) {
-  try {
-    localStorage.setItem(KEY, JSON.stringify(save));
-  } catch (e) {
-    // storage full or blocked: the run still counts, it just is not kept.
-  }
-}
-
-// Start over from scratch (used by the title screen's reset, if offered).
-export function clearSave() {
-  try { localStorage.removeItem(KEY); } catch (e) { /* nothing to clear */ }
-  return blankSave();
-}
-
-// Fold one finished run into the save. Returns { newBest, newBestDistance, missionsNewlyDone }.
-export function recordRun(save, run) {
-  const out = { newBest: false, newBestDistance: false, missionsNewlyDone: [] };
-  save.runs += 1;
-  save.lifetimeCorn += run.corn;
-  if (run.score > save.bestScore) { save.bestScore = run.score; out.newBest = true; }
-  if (run.distance > save.bestDistance) { save.bestDistance = run.distance; out.newBestDistance = true; }
-  if (run.escaped) { save.escapes += 1; save.bestEscape = true; }
-  for (const m of run.missions || []) {
-    if (!save.missionsDone[m.id]) { save.missionsDone[m.id] = true; out.missionsNewlyDone.push(m); }
-  }
-  // Cosmetic unlocks, bought with lifetime corn, never power.
-  if (!save.hats.scarf && save.lifetimeCorn >= 200) save.hats.scarf = true;
-  if (!save.hats.pilgrim && save.lifetimeCorn >= 500) save.hats.pilgrim = true;
-  if (!save.hats.golden && save.lifetimeCorn >= 1200) save.hats.golden = true;
-  const day = dailyKey();
-  if (!save.dailyBest[day] || run.score > save.dailyBest[day]) save.dailyBest[day] = run.score;
-  writeSave(save);
-  return out;
-}
-
-export function dailyKey(date) {
-  const d = date || new Date();
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
-}
-
-// Deterministic daily seed: the same obstacle order for everyone, every day.
-export function dailySeed(date) {
-  const key = dailyKey(date);
+// Daily seeded run: the same obstacle seed for everyone on a given day, so
+// the daily best on the title screen is a fair comparison.
+export function dailySeed() {
+  const key = todayKey();
   let h = 2166136261;
-  for (let i = 0; i < key.length; i++) { h ^= key.charCodeAt(i); h = Math.imul(h, 16777619); }
-  return h >>> 0;
+  for (let i = 0; i < key.length; i++) {
+    h ^= key.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0) / 4294967296;
 }
 
-// Small deterministic RNG (mulberry32) so the daily run is reproducible.
-export function mulberry32(seed) {
-  let a = seed >>> 0;
-  return function () {
+// A tiny mulberry32 generator so the daily run is reproducible from its seed.
+export function makeSeededRandom(seed01) {
+  let a = Math.floor(seed01 * 4294967296) >>> 0;
+  return function seededRandom() {
     a |= 0; a = (a + 0x6D2B79F5) | 0;
     let t = Math.imul(a ^ (a >>> 15), 1 | a);
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;

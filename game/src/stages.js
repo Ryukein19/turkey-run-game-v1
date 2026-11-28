@@ -1,218 +1,275 @@
-// stages.js — scenery and stage dressing: the farmyard, barn, woods and
-// kitchen as flat storybook backdrops that scroll at different depths, plus
-// the stage banners. Each stage shifts the light, never the core palette, so
-// the turkey stays the warmest, highest-contrast object on screen.
-import { STAGES, PALETTE, GAME_WIDTH, GAME_HEIGHT, ROWS } from './config.js';
+// Stages and scenery: one continuous escape from the farmyard at golden
+// hour, through the barn at dusk and the forest at nightfall, into the
+// warm lamplight of the kitchen. Each stage shifts the light, not the
+// palette, and adds its own props and its own danger.
 
-// A tiny deterministic hash so scenery placement is stable per scroll position.
+import { PALETTE, STAGES, stageAt, VIEW } from './config.js';
+
+function skyGradient(ctx, stage) {
+  const g = ctx.createLinearGradient(0, 0, 0, VIEW.H);
+  g.addColorStop(0, stage.sky[0]);
+  g.addColorStop(0.55, stage.sky[1]);
+  g.addColorStop(1, stage.sky[2]);
+  return g;
+}
+
+// Deterministic scenery placement from a world x position: the same seed
+// always draws the same tree, so the background never flickers.
 function hash(n) {
-  const x = Math.sin(n * 127.1 + 311.7) * 43758.5453;
-  return x - Math.floor(x);
+  const s = Math.sin(n * 127.1 + 311.7) * 43758.5453;
+  return s - Math.floor(s);
 }
 
-export function drawScenery(ctx, stage, scroll, now, G) {
-  // Sky gradient.
-  const grad = ctx.createLinearGradient(0, 0, 0, 460);
-  grad.addColorStop(0, stage.sky);
-  grad.addColorStop(1, stage.skyLow);
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, GAME_WIDTH, 470);
+export function drawStageBackground(ctx, game, time) {
+  const stage = game.stage;
+  const worldX = game.worldX;
+  ctx.fillStyle = skyGradient(ctx, stage);
+  ctx.fillRect(0, 0, VIEW.W, VIEW.H);
 
-  if (stage.id === 'farmyard') drawFarmyard(ctx, scroll, now);
-  else if (stage.id === 'barn') drawBarn(ctx, scroll, now);
-  else if (stage.id === 'forest') drawForest(ctx, scroll, now);
-  else drawKitchen(ctx, scroll, now);
+  if (stage.id === 'farmyard') drawFarmyardSky(ctx, worldX, time);
+  else if (stage.id === 'barn') drawBarnInterior(ctx, worldX, time);
+  else if (stage.id === 'forest') drawForestSky(ctx, worldX, time);
+  else drawKitchenWalls(ctx, worldX, time);
 
-  // Ground: three running rows as soft dirt bands with a dark base.
+  // The ground: a dark band with a lighter track the turkey runs on.
   ctx.fillStyle = stage.ground;
-  ctx.fillRect(0, 420, GAME_WIDTH, 300);
-  ctx.fillStyle = stage.groundDark;
-  ctx.fillRect(0, 420, GAME_WIDTH, 10);
-  ctx.strokeStyle = 'rgba(59,42,32,0.35)';
+  ctx.fillRect(0, VIEW.GROUND_Y - 150, VIEW.W, VIEW.H - VIEW.GROUND_Y + 150);
+  ctx.fillStyle = 'rgba(0,0,0,0.18)';
+  ctx.fillRect(0, VIEW.GROUND_Y - 150, VIEW.W, 6);
+  // Lane guides: faint lines so the three rows read at a glance.
+  ctx.strokeStyle = 'rgba(243, 235, 221, 0.10)';
   ctx.lineWidth = 2;
-  for (const y of ROWS) {
-    ctx.beginPath(); ctx.moveTo(0, y + 8); ctx.lineTo(GAME_WIDTH, y + 8); ctx.stroke();
+  for (const off of [-64, -128]) {
+    ctx.beginPath();
+    ctx.moveTo(0, VIEW.GROUND_Y + off + 2);
+    ctx.lineTo(VIEW.W, VIEW.GROUND_Y + off + 2);
+    ctx.stroke();
   }
-  // Ground texture: pebbles and tufts scrolling with the world.
-  ctx.fillStyle = 'rgba(59,42,32,0.25)';
-  for (let i = 0; i < 40; i++) {
-    const wx = ((i * 173 - scroll) % 1320 + 1320) % 1320 - 20;
-    const wy = 440 + hash(i) * 260;
-    ctx.beginPath(); ctx.ellipse(wx, wy, 5 + hash(i * 3) * 6, 3, 0, 0, Math.PI * 2); ctx.fill();
-  }
-  if (stage.id === 'kitchen') drawKitchenFloor(ctx, scroll);
 }
 
-function drawFarmyard(ctx, scroll, now) {
-  // Sun with a warm glow, clouds, red barn in the distance, pumpkins by the porch, clothesline.
-  ctx.fillStyle = 'rgba(246,217,168,0.5)';
-  ctx.beginPath(); ctx.arc(1080, 90, 64, 0, Math.PI * 2); ctx.fill();
-  ctx.fillStyle = '#F6D9A8';
-  ctx.beginPath(); ctx.arc(1080, 90, 44, 0, Math.PI * 2); ctx.fill();
-  ctx.fillStyle = 'rgba(243,235,221,0.9)';
-  for (const cx of [180, 520, 880]) {
-    const x = ((cx - scroll * 0.15) % 1400 + 1400) % 1400 - 60;
-    ctx.beginPath(); ctx.ellipse(x, 90, 70, 22, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.beginPath(); ctx.ellipse(x + 40, 100, 50, 18, 0, 0, Math.PI * 2); ctx.fill();
-  }
-  // Barn, far layer.
-  const bx = 760 - (scroll * 0.3 % 1600);
+function drawFarmyardSky(ctx, worldX, time) {
+  // Low golden sun, a red barn on the horizon, drifting clouds.
+  const sunX = 1050 - (worldX * 0.02) % 300;
+  const glow = ctx.createRadialGradient(sunX, 150, 10, sunX, 150, 160);
+  glow.addColorStop(0, 'rgba(255, 217, 138, 0.95)');
+  glow.addColorStop(1, 'rgba(255, 217, 138, 0)');
+  ctx.fillStyle = glow;
+  ctx.beginPath(); ctx.arc(sunX, 150, 160, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#FFD98A';
+  ctx.beginPath(); ctx.arc(sunX, 150, 42, 0, Math.PI * 2); ctx.fill();
+  // The red barn in the distance.
+  const barnX = 900 - (worldX * 0.12) % 1600;
   ctx.fillStyle = PALETTE.barnRed;
-  ctx.fillRect(bx, 220, 220, 200);
-  ctx.beginPath(); ctx.moveTo(bx - 14, 224); ctx.lineTo(bx + 110, 150); ctx.lineTo(bx + 234, 224); ctx.closePath(); ctx.fill();
-  ctx.fillStyle = '#F3EBDD';
-  ctx.fillRect(bx + 80, 300, 60, 120);
-  ctx.strokeStyle = PALETTE.walnut; ctx.lineWidth = 3;
-  ctx.strokeRect(bx + 80, 300, 60, 120);
-  ctx.beginPath(); ctx.moveTo(bx + 80, 300); ctx.lineTo(bx + 140, 420); ctx.moveTo(bx + 140, 300); ctx.lineTo(bx + 80, 420); ctx.stroke();
-  // White picket fence along the horizon.
-  ctx.fillStyle = '#F3EBDD';
-  for (let x = -((scroll * 0.6) % 46); x < GAME_WIDTH; x += 46) {
-    ctx.fillRect(x, 380, 12, 42);
-    ctx.beginPath(); ctx.moveTo(x, 380); ctx.lineTo(x + 6, 372); ctx.lineTo(x + 12, 380); ctx.closePath(); ctx.fill();
+  ctx.fillRect(barnX, 300, 180, 150);
+  ctx.fillStyle = '#7A2E2C';
+  ctx.beginPath(); ctx.moveTo(barnX - 10, 300); ctx.lineTo(barnX + 90, 230); ctx.lineTo(barnX + 190, 300); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = PALETTE.cream;
+  ctx.fillRect(barnX + 70, 360, 40, 90);
+  // Clouds.
+  ctx.fillStyle = 'rgba(243, 235, 221, 0.55)';
+  for (let i = 0; i < 4; i++) {
+    const cx = ((i * 420 - worldX * 0.05) % 1400 + 1400) % 1400 - 60;
+    ctx.beginPath(); ctx.ellipse(cx, 90 + i * 26, 70, 16, 0, 0, Math.PI * 2); ctx.fill();
   }
-  ctx.fillRect(0, 396, GAME_WIDTH, 6);
-  // Pumpkins by the porch.
-  for (const px of [120, 1180]) {
-    ctx.fillStyle = '#E87722';
-    ctx.beginPath(); ctx.ellipse(px, 408, 20, 15, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = PALETTE.walnut; ctx.lineWidth = 2; ctx.stroke();
-  }
-  // Clothesline with a flapping shirt.
-  const cx = 420 - (scroll * 0.5 % 1400);
-  ctx.strokeStyle = PALETTE.walnut; ctx.lineWidth = 2;
-  ctx.beginPath(); ctx.moveTo(cx, 300); ctx.lineTo(cx + 180, 300); ctx.stroke();
-  const flap = Math.sin(now / 300) * 6;
-  ctx.fillStyle = '#A8C8D8';
-  ctx.beginPath(); ctx.moveTo(cx + 60, 300); ctx.lineTo(cx + 100, 300); ctx.lineTo(cx + 96, 336 + flap); ctx.lineTo(cx + 64, 336 - flap); ctx.closePath(); ctx.fill();
+  // A clothesline with a flapping shirt, by the porch.
+  const lineX = 420 - (worldX * 0.12) % 1600;
+  ctx.strokeStyle = '#3B2A20';
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(lineX, 320); ctx.lineTo(lineX + 150, 320); ctx.stroke();
+  ctx.fillStyle = PALETTE.cream;
+  const flap = Math.sin(time * 3) * 6;
+  ctx.beginPath();
+  ctx.moveTo(lineX + 40, 320);
+  ctx.lineTo(lineX + 40 + flap, 372);
+  ctx.lineTo(lineX + 90 + flap, 372);
+  ctx.lineTo(lineX + 90, 320);
+  ctx.closePath(); ctx.fill();
 }
 
-function drawBarn(ctx, scroll, now) {
-  // Darker, dustier: beams of light through roof gaps, hanging lantern, crates.
-  ctx.fillStyle = 'rgba(246,217,168,0.13)';
-  for (const bx of [200, 560, 940]) {
-    const x = ((bx - scroll * 0.2) % 1400 + 1400) % 1400 - 60;
-    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x + 90, 0); ctx.lineTo(x + 190, 420); ctx.lineTo(x + 60, 420); ctx.closePath(); ctx.fill();
-  }
-  // Wooden posts and beams.
-  ctx.fillStyle = '#4A2E1A';
-  for (const px of [140, 640, 1140]) {
-    const x = ((px - scroll * 0.45) % 1400 + 1400) % 1400 - 60;
-    ctx.fillRect(x, 60, 26, 360);
-  }
-  ctx.fillRect(0, 60, GAME_WIDTH, 18);
-  // Hanging lantern, swaying gently; its glow breathes with the flame.
-  const lx = 860 - (scroll * 0.35 % 1400);
-  const sway = Math.sin(now / 900) * 8;
-  ctx.strokeStyle = '#3B2A20'; ctx.lineWidth = 2;
-  ctx.beginPath(); ctx.moveTo(lx, 78); ctx.lineTo(lx + sway, 130); ctx.stroke();
-  ctx.fillStyle = '#F6D9A8';
-  ctx.beginPath(); ctx.arc(lx + sway, 142, 14, 0, Math.PI * 2); ctx.fill();
-  ctx.fillStyle = 'rgba(246,217,168,0.25)';
-  ctx.beginPath(); ctx.arc(lx + sway, 142, 34 + Math.sin(now / 500) * 5, 0, Math.PI * 2); ctx.fill();
-  // Hayloft ladder and stacked crates at the back, sitting on the ground.
-  ctx.strokeStyle = '#6B4A2E'; ctx.lineWidth = 5;
-  ctx.beginPath(); ctx.moveTo(180, 180); ctx.lineTo(180, 420); ctx.moveTo(210, 180); ctx.lineTo(210, 420); ctx.stroke();
-  ctx.fillStyle = '#A87B45';
-  ctx.fillRect(1060, 360, 60, 60); ctx.fillRect(1120, 380, 60, 40);
-}
-
-function drawForest(ctx, scroll, now) {
-  // Dusk light through orange and red canopy, falling leaves, a stream.
-  ctx.fillStyle = 'rgba(74,47,69,0.55)';
-  ctx.fillRect(0, 0, GAME_WIDTH, 200);
-  // Canopy blobs along the top.
-  const cols = ['#C96F32', '#A83E3B', '#DA9100', '#8A5A2E'];
-  for (let i = 0; i < 9; i++) {
-    const x = ((i * 173 - scroll * 0.25) % 1500 + 1500) % 1500 - 100;
-    ctx.fillStyle = cols[i % cols.length];
-    ctx.beginPath(); ctx.arc(x, 60 + hash(i) * 60, 70 + hash(i * 7) * 40, 0, Math.PI * 2); ctx.fill();
-  }
-  // Tree trunks.
-  ctx.fillStyle = '#3B2A20';
-  for (let i = 0; i < 6; i++) {
-    const x = ((i * 251 - scroll * 0.5) % 1500 + 1500) % 1500 - 100;
-    ctx.fillRect(x, 150, 22, 270);
-  }
-  // A stream with stepping stones at the back.
-  ctx.fillStyle = '#7A9AB0';
-  ctx.fillRect(0, 396, GAME_WIDTH, 24);
-  ctx.fillStyle = '#8A8A7A';
+function drawBarnInterior(ctx, worldX, time) {
+  // Dark beams, and shafts of lantern light through the roof gaps.
+  ctx.fillStyle = 'rgba(0,0,0,0.35)';
+  ctx.fillRect(0, 0, VIEW.W, 60);
+  ctx.fillStyle = '#3A2A1C';
   for (let i = 0; i < 5; i++) {
-    const x = ((i * 271 - scroll * 0.6) % 1400 + 1400) % 1400 - 40;
-    ctx.beginPath(); ctx.ellipse(x, 408, 18, 7, 0, 0, Math.PI * 2); ctx.fill();
+    const bx = ((i * 320 - worldX * 0.3) % 1400 + 1400) % 1400 - 60;
+    ctx.save();
+    ctx.translate(bx, 0);
+    ctx.rotate(0.5);
+    ctx.fillRect(-14, -40, 28, 300);
+    ctx.restore();
+  }
+  // Light shafts.
+  for (let i = 0; i < 3; i++) {
+    const sx = ((i * 460 + 120 - worldX * 0.3) % 1400 + 1400) % 1400 - 60;
+    const grad = ctx.createLinearGradient(sx, 60, sx + 60, 460);
+    grad.addColorStop(0, 'rgba(255, 217, 138, 0.20)');
+    grad.addColorStop(1, 'rgba(255, 217, 138, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(sx, 60); ctx.lineTo(sx + 40, 60); ctx.lineTo(sx + 120, 460); ctx.lineTo(sx + 40, 460);
+    ctx.closePath(); ctx.fill();
+  }
+  // Dust motes in the shafts.
+  ctx.fillStyle = 'rgba(246, 217, 168, 0.5)';
+  for (let i = 0; i < 24; i++) {
+    const mx = ((i * 97 - worldX * 0.3) % 1280 + 1280) % 1280;
+    const my = 80 + ((i * 61 + time * 12) % 360);
+    ctx.fillRect(mx, my, 2, 2);
   }
 }
 
-function drawKitchen(ctx, scroll, now) {
-  // Warm lamplight, checkered cloth on the table, hanging pots and pans.
-  ctx.fillStyle = '#8A5A3A';
-  ctx.fillRect(0, 0, GAME_WIDTH, 420);
+function drawForestSky(ctx, worldX, time) {
+  // Moon, a canopy of orange and red, and fireflies that mark the corn
+  // lines — the prettiest stage, and the one that should make the best
+  // screenshot.
+  const mx = 1080, my = 110;
+  const glow = ctx.createRadialGradient(mx, my, 8, mx, my, 130);
+  glow.addColorStop(0, 'rgba(242, 233, 216, 0.9)');
+  glow.addColorStop(1, 'rgba(242, 233, 216, 0)');
+  ctx.fillStyle = glow;
+  ctx.beginPath(); ctx.arc(mx, my, 130, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = PALETTE.moon;
+  ctx.beginPath(); ctx.arc(mx, my, 34, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = 'rgba(74, 47, 69, 0.5)';
+  ctx.beginPath(); ctx.arc(mx - 12, my - 6, 8, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(mx + 8, my + 10, 5, 0, Math.PI * 2); ctx.fill();
+  // Canopy trees: dark trunks, orange-red crowns.
+  for (let i = 0; i < 7; i++) {
+    const tx = ((i * 260 - worldX * 0.25) % 1500 + 1500) % 1500 - 80;
+    const th = 150 + hash(i) * 80;
+    ctx.fillStyle = '#2A1E1A';
+    ctx.fillRect(tx - 8, 450 - th, 16, th);
+    ctx.fillStyle = i % 2 ? '#A83E3B' : PALETTE.pumpkin;
+    ctx.beginPath(); ctx.ellipse(tx, 430 - th, 70, 44, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#C96F32';
+    ctx.beginPath(); ctx.ellipse(tx - 30, 450 - th, 40, 26, 0, 0, Math.PI * 2); ctx.fill();
+  }
+  // Falling leaves.
+  ctx.fillStyle = 'rgba(232, 119, 34, 0.7)';
+  for (let i = 0; i < 16; i++) {
+    const lx = ((i * 173 - worldX * 0.4 + time * 20) % 1300 + 1300) % 1300 - 10;
+    const ly = 60 + ((i * 89 + time * 35) % 380);
+    ctx.save();
+    ctx.translate(lx, ly);
+    ctx.rotate(time * 2 + i);
+    ctx.fillRect(-3, -2, 6, 4);
+    ctx.restore();
+  }
+  // Fireflies.
+  for (let i = 0; i < 14; i++) {
+    const fx = ((i * 211 - worldX * 0.35) % 1280 + 1280) % 1280;
+    const fy = 380 + Math.sin(time * 1.5 + i * 2) * 40 + (i % 5) * 18;
+    const a = 0.35 + Math.sin(time * 3 + i) * 0.3;
+    ctx.fillStyle = 'rgba(255, 217, 138, ' + Math.max(0.05, a) + ')';
+    ctx.beginPath(); ctx.arc(fx, fy, 3, 0, Math.PI * 2); ctx.fill();
+  }
+}
+
+function drawKitchenWalls(ctx, worldX, time) {
+  // Warm lamplight, checkered floor, hanging pots, a window with evening
+  // light, and the oven glowing orange at the far end.
+  ctx.fillStyle = '#6B3A2E';
+  ctx.fillRect(0, 0, VIEW.W, 240);
+  ctx.fillStyle = '#5A2E24';
+  ctx.fillRect(0, 240, VIEW.W, 8);
+  // Checkered floor band.
+  for (let i = 0; i < 16; i++) {
+    ctx.fillStyle = i % 2 ? '#8A5A3A' : '#F3EBDD';
+    ctx.fillRect(i * 80 - (worldX % 80), 448, 80, 4);
+  }
   // Window with evening light.
-  ctx.fillStyle = '#F6D9A8';
-  ctx.fillRect(120, 90, 150, 150);
-  ctx.strokeStyle = PALETTE.walnut; ctx.lineWidth = 4;
-  ctx.strokeRect(120, 90, 150, 150);
-  ctx.beginPath(); ctx.moveTo(195, 90); ctx.lineTo(195, 240); ctx.moveTo(120, 165); ctx.lineTo(270, 165); ctx.stroke();
-  ctx.fillStyle = '#E87722';
-  ctx.beginPath(); ctx.arc(230, 210, 22, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#2E2036';
+  ctx.fillRect(180, 60, 130, 110);
+  ctx.fillStyle = '#E8A56B';
+  ctx.fillRect(190, 70, 110, 90);
+  ctx.strokeStyle = '#3B2A20';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(180, 60, 130, 110);
+  ctx.beginPath(); ctx.moveTo(245, 60); ctx.lineTo(245, 170); ctx.moveTo(180, 115); ctx.lineTo(310, 115); ctx.stroke();
   // Hanging pots and pans.
-  for (const px of [520, 640, 760, 880]) {
-    ctx.strokeStyle = '#3B2A20'; ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.moveTo(px, 60); ctx.lineTo(px, 110); ctx.stroke();
-    ctx.fillStyle = '#5E5E5E';
-    ctx.beginPath(); ctx.arc(px, 130, 24, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+  ctx.strokeStyle = '#2E2118';
+  ctx.lineWidth = 3;
+  for (let i = 0; i < 4; i++) {
+    const px = 520 + i * 130;
+    ctx.beginPath(); ctx.moveTo(px, 20); ctx.lineTo(px, 60); ctx.stroke();
+    ctx.fillStyle = '#4A4A52';
+    ctx.beginPath(); ctx.arc(px, 78, 24, 0, Math.PI * 2); ctx.fill();
+    ctx.stroke();
   }
-  // The table with the checkered cloth — and the roast-shaped empty space.
-  ctx.fillStyle = '#F3EBDD';
-  ctx.fillRect(980, 300, 260, 120);
-  ctx.fillStyle = '#A83E3B';
-  for (let r = 0; r < 2; r++) for (let c = 0; c < 4; c++) if ((r + c) % 2 === 0) ctx.fillRect(980 + c * 65, 300 + r * 30, 65, 30);
-  ctx.strokeStyle = PALETTE.walnut; ctx.lineWidth = 3;
-  ctx.strokeRect(980, 300, 260, 120);
-  // Carving board with the empty roast-shaped space: the joke is the turkey ran.
-  ctx.fillStyle = '#C9A86A';
-  ctx.fillRect(1030, 330, 120, 60);
-  ctx.strokeStyle = '#8A6A4A'; ctx.strokeRect(1030, 330, 120, 60);
-  ctx.strokeStyle = '#7B1E2B'; ctx.lineWidth = 2;
-  ctx.setLineDash([5, 4]);
-  ctx.beginPath(); ctx.ellipse(1090, 360, 34, 16, 0, 0, Math.PI * 2); ctx.stroke();
-  ctx.setLineDash([]);
-  // The oven, glowing, at the back left.
+  // The oven, glowing orange — the second lantern of the kitchen. The
+  // glow breathes, so the oven feels alive even before it opens.
+  const ox = 1120, oy = 330;
+  const breathe = 0.42 + Math.sin(time * 2.2) * 0.08;
+  const glow = ctx.createRadialGradient(ox, oy, 10, ox, oy, 130);
+  glow.addColorStop(0, 'rgba(232, 119, 34, ' + breathe + ')');
+  glow.addColorStop(1, 'rgba(232, 119, 34, 0)');
+  ctx.fillStyle = glow;
+  ctx.beginPath(); ctx.arc(ox, oy, 130, 0, Math.PI * 2); ctx.fill();
   ctx.fillStyle = '#3B2A20';
-  ctx.fillRect(330, 240, 130, 180);
-  ctx.fillStyle = '#FF7A1A';
-  ctx.fillRect(350, 280, 90, 60);
-  ctx.fillStyle = '#FFB347';
-  ctx.fillRect(360, 290, 70, 40);
+  ctx.fillRect(ox - 70, oy - 80, 140, 170);
+  ctx.fillStyle = '#E87722';
+  ctx.fillRect(ox - 50, oy - 40, 100, 70);
+  ctx.fillStyle = '#FFD98A';
+  ctx.fillRect(ox - 40, oy - 30, 80, 50);
+  ctx.strokeStyle = '#241A12';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(ox - 50, oy - 40, 100, 70);
 }
 
-function drawKitchenFloor(ctx, scroll) {
-  // Checkered kitchen tiles on the ground bands.
-  ctx.fillStyle = 'rgba(243,235,221,0.35)';
-  for (let r = 0; r < 3; r++) {
-    for (let c = 0; c < 10; c++) {
-      if ((r + c) % 2 === 0) ctx.fillRect(c * 128 + (r % 2) * 64 - (scroll % 128), 430 + r * 96, 128, 96);
+// Foreground props that scroll with the world: fences, hay, trees, the
+// farmhouse at the end. Kept sparse so the track stays readable.
+export function drawForegroundProps(ctx, game) {
+  const worldX = game.worldX;
+  const stage = game.stage;
+  if (stage.id === 'farmyard') {
+    for (let i = 0; i < 8; i++) {
+      const px = ((i * 340 - worldX) % 2700 + 2700) % 2700 - 100;
+      if (px < -120 || px > 1400) continue;
+      ctx.fillStyle = '#E8DCC8';
+      ctx.fillRect(px, 430, 8, 40);
+      ctx.fillRect(px + 40, 430, 8, 40);
+      ctx.fillRect(px - 6, 436, 60, 6);
+      ctx.fillRect(px - 6, 452, 60, 6);
+    }
+  } else if (stage.id === 'forest') {
+    for (let i = 0; i < 6; i++) {
+      const px = ((i * 420 - worldX) % 2500 + 2500) % 2500 - 100;
+      if (px < -120 || px > 1400) continue;
+      ctx.fillStyle = '#5F7050';
+      ctx.beginPath(); ctx.ellipse(px, 500, 40, 14, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = PALETTE.cranberry;
+      ctx.beginPath(); ctx.arc(px - 14, 488, 4, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(px + 10, 492, 4, 0, Math.PI * 2); ctx.fill();
     }
   }
 }
 
-// Stage banner: big centred title that fades after ~1.5 s.
-export function drawStageBanner(ctx, banner, sub, frac) {
-  if (frac <= 0) return;
-  const a = frac > 0.8 ? (1 - frac) / 0.2 : 1;
-  ctx.save();
-  ctx.globalAlpha = a;
-  ctx.textAlign = 'center';
-  ctx.font = 'bold 64px Georgia, serif';
-  ctx.lineWidth = 10; ctx.strokeStyle = '#3B2A20';
-  ctx.strokeText(banner, GAME_WIDTH / 2, 190);
-  ctx.fillStyle = '#E87722';
-  ctx.fillText(banner, GAME_WIDTH / 2, 190);
-  ctx.font = 'bold 26px Georgia, serif';
-  ctx.lineWidth = 6;
-  ctx.strokeText(sub, GAME_WIDTH / 2, 232);
+// The kitchen's back door, with the farmer blocking it and the cat flap
+// glowing in the low lane — the final corner of the run.
+export function drawBackDoor(ctx, game, doorX) {
+  const gy = VIEW.GROUND_Y;
+  ctx.fillStyle = '#5A3A28';
+  ctx.fillRect(doorX - 10, gy - 260, 130, 260);
   ctx.fillStyle = '#F3EBDD';
-  ctx.fillText(sub, GAME_WIDTH / 2, 232);
-  ctx.restore();
+  ctx.fillRect(doorX + 10, gy - 230, 90, 230);
+  ctx.strokeStyle = PALETTE.walnut;
+  ctx.lineWidth = 4;
+  ctx.strokeRect(doorX + 10, gy - 230, 90, 230);
+  // The cat flap, low lane, glowing gold: the way out.
+  const pulse = 0.6 + Math.sin(game.time * 5) * 0.3;
+  ctx.fillStyle = 'rgba(246, 217, 168, ' + pulse + ')';
+  ctx.fillRect(doorX + 30, gy - 46, 50, 46);
+  ctx.strokeStyle = PALETTE.walnut;
+  ctx.strokeRect(doorX + 30, gy - 46, 50, 46);
+  ctx.fillStyle = PALETTE.walnut;
+  ctx.font = '900 13px Georgia, serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('CAT FLAP', doorX + 55, gy - 52);
+  // A roast-shaped empty space on the carving board — the joke is that the
+  // space is empty because the turkey is running.
+  ctx.fillStyle = '#8A6A42';
+  ctx.fillRect(doorX - 190, gy - 120, 120, 14);
+  ctx.fillStyle = 'rgba(243, 235, 221, 0.5)';
+  ctx.beginPath(); ctx.ellipse(doorX - 130, gy - 128, 34, 10, 0, 0, Math.PI * 2); ctx.fill();
 }

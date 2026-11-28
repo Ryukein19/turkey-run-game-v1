@@ -1,373 +1,410 @@
-// obstacles.js — the track generator. The track is built from hand-tuned
-// pattern templates, never single random obstacles: every pattern leaves a
-// reachable gap or row, so a crash is always the player's fault. Corn lines
-// thread the risky line on purpose; golden pumpkins sit in dangerous spots.
-// Patterns scale with speed: spawn distance grows so every obstacle is
-// visible for at least 0.6-0.9 s before the turkey reaches it.
-import { ROWS, STAGES, stageFor, speedFor } from './config.js';
-import { mulberry32 } from './storage.js';
+// Obstacles, pickups and cover, built from hand-tuned pattern templates.
+// The generator emits whole patterns, never single random obstacles, and
+// every pattern leaves a reachable gap or lane — the fairness rule is
+// absolute: the player must always feel the crash was their fault.
 
-// kind -> {jump: jump over it, duck: slide under it, block: must change row}
-export const OBSTACLE_KINDS = {
-  fence: { jump: true, w: 46, h: 74, label: 'Fence' },
-  hay: { jump: true, w: 64, h: 62, label: 'Hay bale' },
-  wheelbarrow: { duck: true, w: 70, h: 46, label: 'Wheelbarrow' },
-  bucket: { jump: true, w: 34, h: 40, label: 'Bucket' },
-  crate: { jump: true, w: 58, h: 78, label: 'Crate stack' },
-  rope: { duck: true, w: 52, h: 44, label: 'Hanging rope' },
-  pitchfork: { duck: true, w: 40, h: 52, label: 'Pitchfork' },
-  log: { jump: true, w: 78, h: 44, label: 'Fallen log' },
-  bramble: { duck: true, w: 72, h: 48, label: 'Bramble thicket' },
-  stone: { jump: true, w: 44, h: 38, label: 'Mossy stone' },
-  branch: { duck: true, w: 84, h: 42, label: 'Low branch' },
-  oven: { jump: true, w: 90, h: 90, label: 'Oven blast' },
-  knife: { jump: true, w: 30, h: 70, label: 'Carving knife' },
-  pin: { jump: true, w: 66, h: 30, label: 'Rolling pin' },
-  pot: { duck: true, w: 60, h: 54, label: 'Boiling pot' },
+import { PALETTE, LANES, TUNING } from './config.js';
+import { Dog, Fox } from './animals.js';
+
+export class Obstacle {
+  constructor(kind, x, lane, extra) {
+    this.kind = kind;          // fence, bale, barrow, crate, log, bramble, knife, pin, pot, stone
+    this.x = x;
+    this.lane = lane;
+    this.extra = extra || {};
+    this.passed = false;
+    this.nearMissed = false;
+  }
+
+  // Hitbox, in turkey coordinates. Fences and logs are jumped; barrows,
+  // crates and brambles are slid under; bales, stones and pins are dodged.
+  get w() {
+    if (this.kind === 'bale') return 56;
+    if (this.kind === 'pin') return 70;
+    return 44;
+  }
+
+  get h() {
+    if (this.kind === 'fence' || this.kind === 'log') return 52;
+    if (this.kind === 'barrow' || this.kind === 'crate' || this.kind === 'bramble') return 40;
+    return 46;
+  }
+
+  hitsTurkey(game) {
+    const t = game.turkey;
+    if (t.hidden || t.invulnerable > 0 || t.dashTimer > 0) return false;
+    if (this.lane !== t.lane) return false;
+    if (Math.abs(this.x - t.x) > (this.w + t.width) / 2) return false;
+    const top = this.h;
+    const turkeyFeet = t.y;    // 0 on the ground, negative in the air
+    if (this.kind === 'fence' || this.kind === 'log' || this.kind === 'stone' || this.kind === 'knife') {
+      // Jumpable: the turkey's feet must clear the top, with a few pixels
+      // of grace so a jump that looks clean never clips.
+      return turkeyFeet > -(top - 6);
+    }
+    if (this.kind === 'barrow' || this.kind === 'crate' || this.kind === 'bramble') {
+      // Slideable: sliding ducks under; standing or jumping clips it.
+      return !t.sliding;
+    }
+    // Bales, rolling pins and pots: lane dodge only.
+    return true;
+  }
+
+  nearMiss(game) {
+    const t = game.turkey;
+    if (this.passed || this.nearMissed) return false;
+    if (this.x < t.x - 40 && this.x > t.x - 120 && this.lane === t.lane) {
+      this.nearMissed = true;
+      return true;
+    }
+    return false;
+  }
+}
+
+export class Pickup {
+  constructor(kind, x, lane) {
+    this.kind = kind;          // corn, pumpkin, shield, magnet, decoy, hide, dash
+    this.x = x;
+    this.lane = lane;
+    this.taken = false;
+    this.bob = Math.random() * Math.PI * 2;
+  }
+}
+
+export class CoverSpot {
+  constructor(kind, x, lane) {
+    this.kind = kind;          // cornrow, bush, leaves
+    this.x = x;
+    this.lane = lane;
+    this.w = kind === 'cornrow' ? 150 : 110;
+  }
+}
+
+// Pattern templates. Each one names a kind, a lane and an x offset inside
+// the pattern; the generator always leaves at least one free lane.
+const PATTERNS = {
+  farmyard: [
+    [{ k: 'fence', lane: 0 }],
+    [{ k: 'fence', lane: 1 }, { k: 'fence', lane: 2 }],
+    [{ k: 'bale', lane: 0 }, { k: 'fence', lane: 2 }],
+    [{ k: 'barrow', lane: 1 }],
+    [{ k: 'bale', lane: 1 }, { k: 'bale', lane: 2 }],
+    [{ k: 'fence', lane: 0 }, { k: 'barrow', lane: 1 }],
+  ],
+  barn: [
+    [{ k: 'crate', lane: 0 }, { k: 'crate', lane: 2 }],
+    [{ k: 'fence', lane: 1 }, { k: 'barrow', lane: 2 }],
+    [{ k: 'bale', lane: 0 }, { k: 'crate', lane: 1 }],
+    [{ k: 'barrow', lane: 0 }, { k: 'fence', lane: 1 }, { k: 'bale', lane: 2, gap: true }],
+  ],
+  forest: [
+    [{ k: 'log', lane: 0 }, { k: 'bramble', lane: 2 }],
+    [{ k: 'bramble', lane: 1 }, { k: 'log', lane: 2 }],
+    [{ k: 'stone', lane: 0 }, { k: 'stone', lane: 1 }],
+    [{ k: 'log', lane: 1 }, { k: 'bramble', lane: 0 }, { k: 'log', lane: 2, gap: true }],
+  ],
+  kitchen: [
+    [{ k: 'pot', lane: 0 }, { k: 'pin', lane: 2 }],
+    [{ k: 'knife', lane: 1 }],
+    [{ k: 'pin', lane: 0 }, { k: 'pot', lane: 1 }],
+    [{ k: 'pot', lane: 2 }, { k: 'knife', lane: 0 }, { k: 'pin', lane: 1, gap: true }],
+  ],
 };
 
-// A pattern is a list of {kind, row, dx} plus optional corn/powerup spawns.
-function patternZigzag(hazards, rng) {
-  const k = hazards[Math.floor(rng() * hazards.length)];
-  return [{ kind: k, row: 0, dx: 0 }, { kind: k, row: 2, dx: 90 }, { kind: k, row: 1, dx: 190 }];
-}
-function patternGap(hazards, rng) {
-  const k = hazards[Math.floor(rng() * hazards.length)];
-  const free = Math.floor(rng() * 3);
-  const out = [];
-  for (let r = 0; r < 3; r++) if (r !== free) out.push({ kind: k, row: r, dx: 0 });
-  return out;
-}
-function patternDouble(hazards, rng) {
-  const k = hazards[Math.floor(rng() * hazards.length)];
-  const row = Math.floor(rng() * 3);
-  return [{ kind: k, row, dx: 0 }, { kind: k, row, dx: 130 }];
-}
-function patternMixed(hazards, rng) {
-  const jumpK = hazards.find((h) => OBSTACLE_KINDS[h].jump) || hazards[0];
-  const duckK = hazards.find((h) => OBSTACLE_KINDS[h].duck) || hazards[0];
-  const row = Math.floor(rng() * 3);
-  return [{ kind: jumpK, row, dx: 0 }, { kind: duckK, row: (row + 1) % 3, dx: 110 }];
-}
-
-const PATTERN_BUILDERS = [patternZigzag, patternGap, patternDouble, patternMixed];
-
-export class Track {
-  constructor(seed) {
-    this.rng = mulberry32(seed >>> 0 || 12345);
-    this.obstacles = [];
-    this.corn = [];
-    this.powerups = [];
-    this.spawnTimer = 1.1; // seconds to the next pattern
-    this.cornTimer = 0.5;
-    this.pumpkinTimer = 14;
-    this.distance = 0;
+export class PatternGenerator {
+  constructor(game) {
+    this.game = game;
+    this.spawnTimer = 1.2;
+    this.rng = Math.random;
+    this.powerUpTimer = 14;
   }
 
-  reset(seed) {
-    this.rng = mulberry32(seed >>> 0 || 12345);
-    this.obstacles = []; this.corn = []; this.powerups = [];
-    this.spawnTimer = 1.1; this.cornTimer = 0.5; this.pumpkinTimer = 14;
-  }
+  setSeeded(rng) { this.rng = rng; }
 
-  update(dt, speed, distance, G) {
-    this.distance = distance;
-    const stage = stageFor(distance);
-    // Spawn interval shrinks with distance: 1.6 s early, ~0.85 s late.
-    const interval = Math.max(0.85, 1.6 - distance / 2200);
+  update(dt) {
+    const game = this.game;
+    const stage = game.stage;
     this.spawnTimer -= dt;
+    this.powerUpTimer -= dt;
+
     if (this.spawnTimer <= 0) {
-      this.spawnTimer = interval * (0.9 + this.rng() * 0.25);
-      this._spawnPattern(stage, distance, G);
+      this.spawnTimer = game.spawnInterval() * (0.9 + this.rng() * 0.25);
+      this.emitPattern(stage.id, game.distance);
+      this.maybeEmitCorn();
+      this.maybeEmitCover();
+      this.maybeEmitAnimal(stage.id);
+      if (this.powerUpTimer <= 0) {
+        this.powerUpTimer = 16 + this.rng() * 8;
+        this.emitPowerUp(stage.id);
+      }
     }
-    this.cornTimer -= dt;
-    if (this.cornTimer <= 0) {
-      this.cornTimer = 1.6 + this.rng() * 1.4;
-      this._spawnCornLine(G);
-    }
-    this.pumpkinTimer -= dt;
-    if (this.pumpkinTimer <= 0) {
-      this.pumpkinTimer = 16 + this.rng() * 10;
-      this._spawnPumpkin(G);
-    }
-    // Scroll everything left at the run speed.
-    const dx = speed * dt;
-    for (const o of this.obstacles) o.x -= dx;
-    for (const c of this.corn) { c.x -= dx; if (G.turkey.magnetUntil > performance.now()) { const ddx = G.turkey.x - c.x, ddy = G.turkey.feetY - c.y; if (Math.hypot(ddx, ddy) < 260) { c.x += ddx * dt * 6; c.y += ddy * dt * 6; } } }
-    for (const p of this.powerups) p.x -= dx;
-    this.obstacles = this.obstacles.filter((o) => o.x > -160);
-    this.corn = this.corn.filter((c) => c.x > -60);
-    this.powerups = this.powerups.filter((p) => p.x > -80);
+    if (stage.id === 'kitchen') this.maybeEmitOven(dt);
   }
 
-  _spawnPattern(stage, distance, G) {
-    // No run-ending threat in the first 15 seconds: only corn + one low fence.
-    if (G.runTime < 15 && this.obstacles.length > 2) return;
-    const builder = PATTERN_BUILDERS[Math.floor(this.rng() * PATTERN_BUILDERS.length)];
-    const parts = builder(stage.hazards, this.rng);
-    const x0 = 1280 + 80;
-    for (const p of parts) {
-      const kind = OBSTACLE_KINDS[p.kind];
-      this.obstacles.push({ kind: p.kind, row: p.row, x: x0 + p.dx, w: kind.w, h: kind.h, passed: false, hit: false });
+  emitPattern(stageId, distance) {
+    const game = this.game;
+    const pool = PATTERNS[stageId] || PATTERNS.farmyard;
+    // Early on, only the gentlest single-obstacle patterns appear.
+    const maxIdx = distance < 200 ? 2 : pool.length;
+    const pattern = pool[Math.floor(this.rng() * Math.min(maxIdx, pool.length))];
+    const baseX = 1280 + 80;
+    for (const item of pattern) {
+      if (item.gap) continue; // the 'gap' marker keeps a lane free by design
+      game.obstacles.push(new Obstacle(item.k, baseX + (item.dx || 0), item.lane));
     }
-    // Stage enemies ride on patterns from their stage onward — but never
-    // before 15 seconds: no run-ending threat in the opening of a run.
-    if (stage.id === 'barn' && G.runTime >= 15 && this.rng() < 0.4) G.enemies.spawnDog(x0 + 240, Math.floor(this.rng() * 3));
-    if (stage.id === 'forest' && G.runTime >= 15) {
-      if (this.rng() < 0.35) G.enemies.spawnFox(x0 + 260, Math.floor(this.rng() * 3));
-      else if (this.rng() < 0.3) G.enemies.spawnHawk(x0 + 200, Math.floor(this.rng() * 3));
+    // The richest corn lines run along the risky path — tight against the
+    // pattern, so chasing every kernel is sometimes a mistake. A golden
+    // pumpkin sometimes hides at the end of that line.
+    const riskLane = pattern.length ? pattern[0].lane : Math.floor(this.rng() * 3);
+    for (let i = 0; i < 5; i++) {
+      game.pickups.push(new Pickup('corn', baseX + 60 + i * 34, riskLane));
     }
-    if (stage.id === 'kitchen' && G.runTime >= 15 && this.rng() < 0.35) {
-      // Rolling pin: rolls across rows as it approaches — watch it change lanes.
-      this.obstacles.push({ kind: 'pin', row: Math.floor(this.rng() * 3), x: x0 + 200, w: 66, h: 30, passed: false, hit: false, rolling: true, rowTimer: 0 });
-    }
-    // Scarecrow decoy hides in the barn, once per run.
-    if (stage.id === 'barn' && !G.decoySpawned && this.rng() < 0.25) {
-      G.decoySpawned = true;
-      this.powerups.push({ kind: 'decoy', row: Math.floor(this.rng() * 3), x: x0 + 120 });
+    if (this.rng() < 0.12) game.pickups.push(new Pickup('pumpkin', baseX + 240, riskLane));
+  }
+
+  maybeEmitCorn() {
+    const game = this.game;
+    if (this.rng() < 0.5) return;
+    const lane = Math.floor(this.rng() * 3);
+    const baseX = 1280 + 60;
+    for (let i = 0; i < 6; i++) {
+      game.pickups.push(new Pickup('corn', baseX + i * 32, lane));
     }
   }
 
-  _spawnCornLine(G) {
-    const row = Math.floor(this.rng() * 3);
-    const n = 5 + Math.floor(this.rng() * 4);
-    const x0 = 1280 + 60;
-    for (let i = 0; i < n; i++) {
-      this.corn.push({ x: x0 + i * 44, y: ROWS[row] - 46 - Math.sin(i * 0.7) * 12, row, golden: false, bob: Math.random() * 6 });
+  maybeEmitCover() {
+    const game = this.game;
+    if (this.rng() < 0.45) return;
+    const kinds = ['cornrow', 'bush', 'leaves'];
+    const kind = kinds[Math.floor(this.rng() * kinds.length)];
+    const lane = Math.floor(this.rng() * 3);
+    game.covers.push(new CoverSpot(kind, 1280 + 100, lane));
+  }
+
+  maybeEmitAnimal(stageId) {
+    const game = this.game;
+    if (stageId === 'barn' && this.rng() < 0.35) {
+      game.animals.push(new Dog(1280 + 80, Math.floor(this.rng() * 3)));
     }
-    // Sometimes the corn line threads the risky row, right against a fence.
-    if (this.rng() < 0.3) {
-      const riskRow = Math.floor(this.rng() * 3);
-      this.obstacles.push({ kind: 'fence', row: riskRow, x: x0 + n * 44 + 60, w: 46, h: 74, passed: false, hit: false });
+    if (stageId === 'forest' && this.rng() < 0.4) {
+      game.animals.push(new Fox(1280 + 60, Math.floor(this.rng() * 3)));
     }
   }
 
-  _spawnPumpkin(G) {
-    const row = Math.floor(this.rng() * 3);
-    this.corn.push({ x: 1280 + 80, y: ROWS[row] - 52, row, golden: true, bob: 0 });
-    // A golden pumpkin always sits in a dangerous spot: a fence guards it.
-    this.obstacles.push({ kind: 'fence', row, x: 1280 + 200, w: 46, h: 74, passed: false, hit: false });
+  emitPowerUp(stageId) {
+    const game = this.game;
+    let kind = 'shield';
+    const roll = this.rng();
+    if (roll < 0.25) kind = 'magnet';
+    else if (roll < 0.45) kind = 'hide';
+    else if (roll < 0.6) kind = 'dash';
+    else if (roll < 0.75 && stageId === 'barn') kind = 'decoy';
+    else if (roll < 0.85) kind = 'shield';
+    const lane = Math.floor(this.rng() * 3);
+    game.pickups.push(new Pickup(kind, 1280 + 100, lane));
+  }
+
+  emitPumpkin() {
+    const game = this.game;
+    // Golden pumpkins sit in risky spots: the far lane, past a fence.
+    const lane = Math.floor(this.rng() * 3);
+    game.pickups.push(new Pickup('pumpkin', 1280 + 120, lane));
+    game.pickups.push(new Pickup('corn', 1280 + 160, lane));
+    game.pickups.push(new Pickup('corn', 1280 + 195, lane));
+  }
+
+  maybeEmitOven(dt) {
+    const game = this.game;
+    game.ovenTimer -= dt;
+    if (game.ovenTimer > 0) return;
+    game.ovenTimer = 5.5 + this.rng() * 2;
+    // The blast column appears on the floor ahead of the turkey and
+    // scrolls toward it with the world, so it can actually reach the bird.
+    game.ovenWarning = { lane: Math.floor(this.rng() * 3), timer: 0.8, x: game.turkey.x + 420 };
+    game.sound.ovenCreak();
   }
 }
-// obstacles.js — drawing (appended): every obstacle, corn kernel, golden
-// pumpkin and power-up, drawn in the same flat storybook style with thick
-// walnut outlines. Danger is always cranberry red or oven orange.
-import { ROWS as _ROWS, PALETTE as _PO } from './config.js';
 
-export function drawObstacle(ctx, o, stageId) {
-  const feetY = _ROWS[o.row];
-  const top = feetY - o.h;
+// Drawing for obstacles, pickups and cover — each one drawn fresh, in the
+// same autumn palette, with a walnut outline so it reads at a glance.
+export function drawObstacle(ctx, o, groundY, laneY) {
+  const y = groundY + laneY;
   ctx.save();
-  ctx.translate(o.x, feetY);
-  ctx.lineWidth = 3.5;
-  ctx.strokeStyle = _PO.walnut;
-  ctx.lineJoin = 'round';
+  ctx.translate(o.x, y);
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = PALETTE.walnut;
   switch (o.kind) {
     case 'fence': {
-      ctx.fillStyle = '#F3EBDD';
-      for (let i = -1; i <= 1; i++) {
-        ctx.fillRect(i * 15 - 5, -o.h, 10, o.h);
-        ctx.strokeRect(i * 15 - 5, -o.h, 10, o.h);
-        ctx.beginPath(); ctx.moveTo(i * 15 - 5, -o.h); ctx.lineTo(i * 15, -o.h - 8); ctx.lineTo(i * 15 + 5, -o.h); ctx.closePath(); ctx.fill(); ctx.stroke();
-      }
-      ctx.fillStyle = '#8A6A4A';
-      ctx.fillRect(-24, -o.h + 14, 48, 7); ctx.strokeRect(-24, -o.h + 14, 48, 7);
-      ctx.fillRect(-24, -o.h + 38, 48, 7); ctx.strokeRect(-24, -o.h + 38, 48, 7);
+      ctx.fillStyle = '#E8DCC8';
+      ctx.fillRect(-22, -46, 44, 8);
+      ctx.fillRect(-22, -28, 44, 8);
+      ctx.fillRect(-20, -52, 6, 52);
+      ctx.fillRect(14, -52, 6, 52);
+      ctx.strokeRect(-22, -46, 44, 8);
+      ctx.strokeRect(-22, -28, 44, 8);
       break;
     }
-    case 'hay': {
-      ctx.fillStyle = '#DA9100';
-      ctx.beginPath(); ctx.ellipse(0, -o.h / 2, 34, o.h / 2, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-      ctx.strokeStyle = '#A86A00'; ctx.lineWidth = 2;
-      for (let i = -1; i <= 1; i++) {
-        ctx.beginPath(); ctx.ellipse(0, -o.h / 2 + i * 14, 30 - Math.abs(i) * 6, 8, 0, 0, Math.PI); ctx.stroke();
+    case 'bale': {
+      ctx.fillStyle = '#D8A84A';
+      ctx.beginPath(); ctx.arc(0, -22, 26, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      // Straw strokes so the bale reads as hay, not a target.
+      ctx.strokeStyle = '#B98A2E';
+      ctx.lineWidth = 2;
+      for (let i = 0; i < 7; i++) {
+        const a = (i / 7) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(a) * 8, -22 + Math.sin(a) * 8);
+        ctx.lineTo(Math.cos(a) * 23, -22 + Math.sin(a) * 23);
+        ctx.stroke();
       }
+      ctx.fillStyle = '#E8C86A';
+      ctx.beginPath(); ctx.arc(-6, -28, 5, 0, Math.PI * 2); ctx.fill();
       break;
     }
-    case 'wheelbarrow': {
-      ctx.fillStyle = '#7A8A5E';
-      ctx.beginPath(); ctx.moveTo(-34, -34); ctx.lineTo(30, -34); ctx.lineTo(20, -8); ctx.lineTo(-24, -8); ctx.closePath(); ctx.fill(); ctx.stroke();
+    case 'barrow': {
+      ctx.fillStyle = '#7A5A33';
+      ctx.beginPath(); ctx.moveTo(-26, -34); ctx.lineTo(26, -34); ctx.lineTo(18, -8); ctx.lineTo(-18, -8); ctx.closePath(); ctx.fill(); ctx.stroke();
       ctx.fillStyle = '#3B2A20';
-      ctx.beginPath(); ctx.arc(0, -4, 9, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-      ctx.strokeStyle = '#5E3A1E'; ctx.lineWidth = 4;
-      ctx.beginPath(); ctx.moveTo(-34, -34); ctx.lineTo(-44, -14); ctx.moveTo(30, -34); ctx.lineTo(40, -20); ctx.stroke();
-      break;
-    }
-    case 'bucket': {
-      ctx.fillStyle = '#A83E3B';
-      ctx.beginPath(); ctx.moveTo(-16, -38); ctx.lineTo(16, -38); ctx.lineTo(12, 0); ctx.lineTo(-12, 0); ctx.closePath(); ctx.fill(); ctx.stroke();
-      ctx.fillStyle = '#8A9A73';
-      ctx.fillRect(-14, -38, 28, 6);
+      ctx.beginPath(); ctx.arc(14, -4, 8, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = PALETTE.pumpkin;
+      ctx.beginPath(); ctx.arc(-6, -38, 10, 0, Math.PI * 2); ctx.fill();
       break;
     }
     case 'crate': {
-      ctx.fillStyle = '#A87B45';
-      ctx.fillRect(-28, -o.h, 56, o.h); ctx.strokeRect(-28, -o.h, 56, o.h);
-      ctx.strokeStyle = '#7A5A2E'; ctx.lineWidth = 3;
-      ctx.beginPath(); ctx.moveTo(-28, -o.h); ctx.lineTo(28, 0); ctx.moveTo(28, -o.h); ctx.lineTo(-28, 0); ctx.stroke();
-      ctx.fillStyle = '#8A6A4A';
-      ctx.fillRect(-28, -o.h, 56, 10);
-      break;
-    }
-    case 'rope': {
-      ctx.strokeStyle = '#C9A86A'; ctx.lineWidth = 6;
-      ctx.beginPath(); ctx.moveTo(-20, -o.h - 30); ctx.quadraticCurveTo(0, -o.h + 10, 20, -o.h - 30); ctx.stroke();
-      ctx.fillStyle = '#C9A86A';
-      ctx.beginPath(); ctx.arc(0, -o.h + 12, 8, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-      break;
-    }
-    case 'pitchfork': {
-      ctx.strokeStyle = '#5E3A1E'; ctx.lineWidth = 5;
-      ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, -o.h); ctx.stroke();
-      ctx.strokeStyle = '#C0C0C0'; ctx.lineWidth = 3;
-      for (const dx of [-8, 0, 8]) {
-        ctx.beginPath(); ctx.moveTo(dx, -o.h); ctx.lineTo(dx, -o.h - 14); ctx.stroke();
-      }
+      ctx.fillStyle = '#8A6A42';
+      ctx.fillRect(-22, -44, 44, 44); ctx.strokeRect(-22, -44, 44, 44);
+      ctx.beginPath(); ctx.moveTo(-22, -44); ctx.lineTo(22, 0); ctx.moveTo(22, -44); ctx.lineTo(-22, 0); ctx.stroke();
       break;
     }
     case 'log': {
       ctx.fillStyle = '#6B4A2E';
-      ctx.beginPath(); ctx.ellipse(0, -o.h / 2, 40, o.h / 2, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-      ctx.fillStyle = '#C9A86A';
-      ctx.beginPath(); ctx.ellipse(-38, -o.h / 2, 6, o.h / 2 - 2, 0, 0, Math.PI * 2); ctx.fill();
-      ctx.strokeStyle = '#8A6A4A'; ctx.lineWidth = 2;
-      ctx.beginPath(); ctx.arc(-38, -o.h / 2, 3, 0, Math.PI * 2); ctx.stroke();
-      ctx.fillStyle = '#8A9A73';
-      ctx.beginPath(); ctx.ellipse(10, -o.h + 4, 16, 5, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(0, -18, 30, 16, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#C9A86B';
+      ctx.beginPath(); ctx.ellipse(-28, -18, 6, 14, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = PALETTE.sage;
+      ctx.beginPath(); ctx.ellipse(8, -32, 14, 5, 0, 0, Math.PI * 2); ctx.fill();
       break;
     }
     case 'bramble': {
-      ctx.fillStyle = '#4A5E35';
+      ctx.strokeStyle = PALETTE.sageDark;
+      ctx.lineWidth = 4;
       for (let i = 0; i < 5; i++) {
-        ctx.beginPath(); ctx.arc(-30 + i * 15, -14 - (i % 2) * 12, 13, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(-28 + i * 12, 0);
+        ctx.quadraticCurveTo(-22 + i * 12, -30, -16 + i * 12, -14);
+        ctx.stroke();
       }
-      ctx.fillStyle = '#7B1E2B';
-      for (const bx of [-20, 4, 24]) { ctx.beginPath(); ctx.arc(bx, -30, 4, 0, Math.PI * 2); ctx.fill(); }
+      ctx.fillStyle = PALETTE.cranberry;
+      for (let i = 0; i < 4; i++) { ctx.beginPath(); ctx.arc(-22 + i * 14, -26 - (i % 2) * 6, 3.5, 0, Math.PI * 2); ctx.fill(); }
       break;
     }
     case 'stone': {
       ctx.fillStyle = '#8A8A7A';
-      ctx.beginPath(); ctx.ellipse(0, -o.h / 2, 24, o.h / 2, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-      ctx.fillStyle = '#8A9A73';
-      ctx.beginPath(); ctx.ellipse(-6, -o.h + 6, 12, 4, 0, 0, Math.PI * 2); ctx.fill();
-      break;
-    }
-    case 'branch': {
-      ctx.fillStyle = '#5E3A1E';
-      ctx.fillRect(-44, -o.h, 88, 12); ctx.strokeRect(-44, -o.h, 88, 12);
-      ctx.fillStyle = '#C96F32';
-      for (const lx of [-34, -8, 18]) {
-        ctx.beginPath(); ctx.ellipse(lx, -o.h - 6, 10, 6, 0, 0, Math.PI * 2); ctx.fill();
-      }
-      break;
-    }
-    case 'oven': {
-      // The oven door glows 0.8 s before the heat blast: the glow IS the warning.
-      const glow = o.glow || 0;
-      ctx.fillStyle = '#3B2A20';
-      ctx.fillRect(-46, -o.h, 92, o.h); ctx.strokeRect(-46, -o.h, 92, o.h);
-      ctx.fillStyle = glow > 0 ? '#FF7A1A' : '#7B1E2B';
-      ctx.fillRect(-34, -o.h + 14, 68, 44);
-      ctx.strokeRect(-34, -o.h + 14, 68, 44);
-      if (glow > 0) {
-        ctx.globalAlpha = 0.5 + glow * 0.5;
-        ctx.fillStyle = '#FFB347';
-        ctx.fillRect(-34, -o.h + 14, 68, 44);
-        ctx.globalAlpha = 1;
-      }
-      ctx.fillStyle = '#C0C0C0';
-      ctx.fillRect(-30, -o.h + 66, 60, 6);
+      ctx.beginPath(); ctx.ellipse(0, -14, 26, 14, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = PALETTE.sage;
+      ctx.beginPath(); ctx.ellipse(-8, -24, 10, 4, 0, 0, Math.PI * 2); ctx.fill();
       break;
     }
     case 'knife': {
-      ctx.save();
-      ctx.translate(0, -o.h / 2);
-      ctx.rotate(o.stuck ? 0 : 0.5);
-      ctx.fillStyle = '#E8E8E8';
-      ctx.beginPath(); ctx.moveTo(-6, -34); ctx.lineTo(6, -34); ctx.lineTo(4, 10); ctx.lineTo(-4, 10); ctx.closePath(); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#C9CFD8';
+      ctx.beginPath(); ctx.moveTo(-4, -58); ctx.lineTo(8, -20); ctx.lineTo(2, -16); ctx.lineTo(-8, -40); ctx.closePath(); ctx.fill(); ctx.stroke();
       ctx.fillStyle = '#3B2A20';
-      ctx.fillRect(-6, 10, 12, 16); ctx.strokeRect(-6, 10, 12, 16);
-      ctx.restore();
+      ctx.fillRect(-8, -20, 10, 20);
       break;
     }
     case 'pin': {
-      ctx.fillStyle = '#C9A86A';
-      ctx.beginPath(); ctx.ellipse(0, -14, 34, 12, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-      ctx.fillStyle = '#8A6A4A';
-      ctx.beginPath(); ctx.ellipse(-36, -14, 6, 7, 0, 0, Math.PI * 2); ctx.fill();
-      ctx.beginPath(); ctx.ellipse(36, -14, 6, 7, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#C9A86B';
+      ctx.beginPath(); ctx.ellipse(0, -10, 34, 9, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#8A6A42';
+      ctx.beginPath(); ctx.arc(-34, -10, 6, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(34, -10, 6, 0, Math.PI * 2); ctx.fill();
       break;
     }
     case 'pot': {
-      ctx.fillStyle = '#3B2A20';
-      ctx.beginPath(); ctx.moveTo(-28, -44); ctx.lineTo(28, -44); ctx.lineTo(24, -6); ctx.lineTo(-24, -6); ctx.closePath(); ctx.fill(); ctx.stroke();
-      ctx.fillStyle = '#7B1E2B';
-      ctx.beginPath(); ctx.ellipse(0, -44, 28, 7, 0, 0, Math.PI * 2); ctx.fill();
-      ctx.strokeStyle = '#F3EBDD'; ctx.lineWidth = 2;
-      ctx.beginPath(); ctx.moveTo(-8, -58); ctx.quadraticCurveTo(-14, -68, -8, -76); ctx.moveTo(6, -56); ctx.quadraticCurveTo(12, -66, 6, -74); ctx.stroke();
+      ctx.fillStyle = '#4A4A52';
+      ctx.beginPath(); ctx.ellipse(0, -16, 24, 14, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.strokeStyle = 'rgba(246, 217, 168, 0.7)';
+      ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(-8, -28); ctx.quadraticCurveTo(-12, -44, -6, -52); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(6, -28); ctx.quadraticCurveTo(10, -44, 4, -52); ctx.stroke();
       break;
     }
-    default: {
-      ctx.fillStyle = '#A83E3B';
-      ctx.fillRect(-20, -o.h, 40, o.h); ctx.strokeRect(-20, -o.h, 40, o.h);
-    }
+    default: break;
   }
   ctx.restore();
 }
 
-export function drawCorn(ctx, c, now) {
-  const bob = Math.sin(now / 240 + c.bob) * 4;
+export function drawPickup(ctx, p, groundY, laneY, time) {
+  const y = groundY + laneY + Math.sin(time * 4 + p.bob) * 4;
   ctx.save();
-  ctx.translate(c.x, c.y + bob);
-  if (c.golden) {
-    ctx.fillStyle = '#E87722';
-    ctx.beginPath(); ctx.ellipse(0, 0, 16, 13, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.lineWidth = 3; ctx.strokeStyle = '#3B2A20'; ctx.stroke();
-    ctx.strokeStyle = '#A83E3B'; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.moveTo(-8, -10); ctx.quadraticCurveTo(0, 12, 8, -10); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(0, -12); ctx.quadraticCurveTo(2, -18, 8, -18); ctx.stroke();
-    ctx.fillStyle = '#FFD34D';
-    ctx.beginPath(); ctx.arc(-5, -5, 2.5, 0, Math.PI * 2); ctx.fill();
+  ctx.translate(p.x, y);
+  if (p.kind === 'corn') {
+    ctx.fillStyle = PALETTE.harvestGold;
+    ctx.beginPath(); ctx.ellipse(0, -16, 7, 12, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = PALETTE.walnut;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.fillStyle = PALETTE.sage;
+    ctx.beginPath(); ctx.ellipse(0, -28, 4, 6, -0.4, 0, Math.PI * 2); ctx.fill();
+  } else if (p.kind === 'pumpkin') {
+    ctx.fillStyle = PALETTE.pumpkin;
+    ctx.beginPath(); ctx.ellipse(0, -16, 16, 13, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = PALETTE.walnut;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.strokeStyle = PALETTE.rust;
+    ctx.beginPath(); ctx.moveTo(0, -28); ctx.lineTo(0, -4); ctx.stroke();
+    ctx.fillStyle = PALETTE.sage;
+    ctx.fillRect(-2, -32, 4, 6);
   } else {
-    ctx.fillStyle = '#DA9100';
-    ctx.beginPath(); ctx.ellipse(0, 0, 9, 12, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.lineWidth = 2.5; ctx.strokeStyle = '#3B2A20'; ctx.stroke();
-    ctx.strokeStyle = '#B87A00'; ctx.lineWidth = 1.5;
-    ctx.beginPath(); ctx.moveTo(-4, -8); ctx.lineTo(-4, 8); ctx.moveTo(0, -10); ctx.lineTo(0, 10); ctx.moveTo(4, -8); ctx.lineTo(4, 8); ctx.stroke();
+    // Power-ups: a glowing cream medallion with a letter.
+    const colors = { shield: '#F6D9A8', magnet: '#DA9100', decoy: '#8A9A73', hide: '#C96F32', dash: '#E87722' };
+    const letters = { shield: 'S', magnet: 'M', decoy: 'D', hide: 'H', dash: 'F' };
+    ctx.fillStyle = colors[p.kind] || '#F6D9A8';
+    ctx.beginPath(); ctx.arc(0, -16, 14, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = PALETTE.walnut;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.fillStyle = PALETTE.walnut;
+    ctx.font = '900 16px Georgia, serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(letters[p.kind] || '?', 0, -10);
   }
   ctx.restore();
 }
 
-export function drawPowerup(ctx, p, now) {
-  const bob = Math.sin(now / 260) * 5;
+export function drawCover(ctx, c, groundY, laneY, time) {
+  const y = groundY + laneY;
   ctx.save();
-  ctx.translate(p.x, _ROWS[p.row] - 50 + bob);
-  ctx.textAlign = 'center';
-  if (p.kind === 'decoy') {
-    // Scarecrow on a pole: the decoy that sends the farmer chasing the wrong bird.
-    ctx.strokeStyle = '#5E3A1E'; ctx.lineWidth = 5;
-    ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, -64); ctx.moveTo(-18, -44); ctx.lineTo(18, -44); ctx.stroke();
-    ctx.fillStyle = '#DA9100';
-    ctx.beginPath(); ctx.arc(0, -58, 10, 0, Math.PI * 2); ctx.fill();
-    ctx.lineWidth = 3; ctx.strokeStyle = '#3B2A20'; ctx.stroke();
-    ctx.fillStyle = '#A83E3B';
-    ctx.fillRect(-12, -50, 24, 18);
-    ctx.fillStyle = '#DA9100';
-    ctx.beginPath(); ctx.ellipse(0, -70, 18, 4, 0, 0, Math.PI * 2); ctx.fill();
-  } else if (p.kind === 'magnet') {
-    // Drawn horseshoe magnet: red body, silver tips, no emoji.
-    ctx.strokeStyle = '#C1272D'; ctx.lineWidth = 9;
-    ctx.beginPath(); ctx.arc(0, -2, 13, Math.PI, 0); ctx.stroke();
-    ctx.strokeStyle = '#E8E8E8'; ctx.lineWidth = 9;
-    ctx.beginPath(); ctx.moveTo(-13, -2); ctx.lineTo(-13, 8); ctx.moveTo(13, -2); ctx.lineTo(13, 8); ctx.stroke();
-    ctx.strokeStyle = '#3B2A20'; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.arc(0, -2, 17, Math.PI, 0); ctx.stroke();
-  } else if (p.kind === 'shield') {
-    ctx.fillStyle = '#A8C8D8';
-    ctx.beginPath(); ctx.arc(0, 0, 18, 0, Math.PI * 2); ctx.fill();
-    ctx.lineWidth = 3; ctx.strokeStyle = '#3B2A20'; ctx.stroke();
-    ctx.fillStyle = '#fff';
-    ctx.font = 'bold 20px Georgia, serif'; ctx.fillText('✦', 0, 7);
+  ctx.translate(c.x, y);
+  if (c.kind === 'cornrow') {
+    ctx.strokeStyle = PALETTE.sageDark;
+    ctx.lineWidth = 4;
+    for (let i = 0; i < 6; i++) {
+      const sx = -60 + i * 24;
+      ctx.beginPath();
+      ctx.moveTo(sx, 0);
+      ctx.quadraticCurveTo(sx + 4, -50, sx + Math.sin(time * 2 + i) * 5, -84);
+      ctx.stroke();
+    }
+    ctx.fillStyle = PALETTE.harvestGold;
+    for (let i = 0; i < 4; i++) { ctx.beginPath(); ctx.ellipse(-48 + i * 32, -52, 5, 9, 0, 0, Math.PI * 2); ctx.fill(); }
+  } else if (c.kind === 'bush') {
+    ctx.fillStyle = PALETTE.sage;
+    for (const [dx, dy, r] of [[-30, -16, 20], [0, -26, 26], [30, -16, 20], [-12, -34, 16], [14, -34, 16]]) {
+      ctx.beginPath(); ctx.arc(dx, dy, r, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.fillStyle = PALETTE.cranberry;
+    for (let i = 0; i < 5; i++) { ctx.beginPath(); ctx.arc(-36 + i * 18, -22 - (i % 2) * 10, 3, 0, Math.PI * 2); ctx.fill(); }
+  } else {
+    // Leaf pile: a heap of autumn leaves, perfect for disappearing into.
+    const colors = [PALETTE.pumpkin, PALETTE.cranberry, PALETTE.harvestGold, PALETTE.rust];
+    for (let i = 0; i < 14; i++) {
+      ctx.fillStyle = colors[i % colors.length];
+      ctx.beginPath();
+      ctx.ellipse(-44 + (i * 37) % 88, -6 - (i % 3) * 7, 10, 5, (i % 5) * 0.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
   ctx.restore();
 }

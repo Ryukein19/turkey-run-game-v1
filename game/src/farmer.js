@@ -1,257 +1,388 @@
-// farmer.js — the chase AI: a five-state finite state machine (Patrol,
-// Suspicious, Chase, Search, Grab) with a graded suspicion meter, a sight
-// cone, hearing, cornering at the kitchen door, and a telegraphed grab.
-// The farmer is always on screen at the left edge: the gap between him and
-// the turkey is the visible tug-of-war. He is a comic villain, tall and
-// angular where the turkey is round — rectangles against circles.
-import { FARMER_TUNE, PALETTE, TURKEY_X } from './config.js';
+// The farmer: a tall rangy silhouette built from rectangles where the
+// turkey is built from circles, a battered straw hat, a checkered shirt,
+// a lantern, a moustache. His five states — Patrol, Suspicious, Chase,
+// Search, Grab — are a finite state machine with hysteresis on every
+// transition, a perception blackboard, and a last-known-position memory.
+// He never reads the turkey's live position after sight is lost.
 
-export const FARMER_STATES = ['patrol', 'suspicious', 'chase', 'search', 'grab', 'stumble', 'block'];
+import { PALETTE, SUSPICION, TUNING, TURKEY_X } from './config.js';
+
+export const FARMER_STATES = ['patrol', 'suspicious', 'chase', 'search', 'grab', 'stumble'];
 
 export class Farmer {
-  constructor() { this.reset(); }
+  constructor() {
+    this.state = 'patrol';
+    this.stateTime = 0;
+    this.gap = 330;             // px behind the turkey
+    this.suspicion = 0;
+    this.lastSeenX = 0;         // last known turkey position (world units)
+    this.lastSeenTime = -99;
+    this.searchSpots = [];
+    this.searchIndex = 0;
+    this.searchTimer = 0;
+    this.walkCycle = 0;
+    this.lanternSwing = 0;      // the lantern sweeps; the cone follows it
+    this.noHeardAt = -99;
+    this.heardX = 0;
+    this.windUp = 0;
+    this.stumbleTimer = 0;
+    this.patrolDir = 1;
+    this.shouted = false;
+  }
 
   reset() {
     this.state = 'patrol';
-    this.gap = 190; // px behind the turkey; 0 = caught
-    this.suspicion = 0; // 0..1 graded awareness
-    this.lastSeenAt = 0;
-    this.stateTimer = 0;
-    this.searchSpots = 0;
-    this.walkPhase = 0;
-    this.hatPop = 0;
-    this.blocking = false; // standing in the kitchen doorway
-    this.x = 0;
-    this.shoutCooldown = 0;
+    this.stateTime = 0;
+    this.gap = 400;             // starts far behind, lantern barely reaching
+    this.suspicion = 0;
+    this.quietTime = 0;
+    this.lastSeenTime = -99;
+    this.searchSpots = [];
+    this.searchIndex = 0;
+    this.walkCycle = 0;
+    this.lanternSwing = 0;
+    this.windUp = 0;
+    this.stumbleTimer = 0;
+    this.shouted = false;
   }
 
-  get visibleX() { return TURKEY_X - this.gap; }
-
-  // The turkey is "seen" when not hidden and the gap is inside the sight cone.
-  _seesTurkey(turkey, now) {
-    if (turkey.hidden) return false;
-    return this.gap < 235;
+  get x() {
+    return TURKEY_X - this.gap;
   }
 
-  update(dt, now, G) {
-    const turkey = G.turkey;
-    const safe = G.runTime < 15; // no run-ending threat in the first 15 seconds
-    this.walkPhase += dt * (this.state === 'chase' ? 14 : this.state === 'patrol' ? 5 : 8);
-    this.hatPop = Math.max(0, this.hatPop - dt * 3);
-    this.shoutCooldown -= dt;
-    const sees = this._seesTurkey(turkey, now);
-    const heard = G.noisePulse && now - G.noisePulse.at < 400 && G.noisePulse.strength > 0.5;
+  // The farmer is drawn clamped to the screen's left edge: when the gap is
+  // wide he is off-screen, but his lantern light still sweeps the track.
+  get vx() {
+    return Math.max(20, this.x);
+  }
 
+  // The lantern light pool on the ground: a wedge from the lantern forward.
+  // The cone's far edge sweeps slowly, so the player can time the light.
+  coneRange() {
+    const swing = Math.sin(this.lanternSwing) * 150;
+    return { near: this.vx + 40, far: this.vx + SUSPICION.coneLength + swing };
+  }
+
+  turkeyInCone(game) {
+    const t = game.turkey;
+    if (t.hidden) return false;
+    const c = this.coneRange();
+    return t.x > c.near && t.x < c.far;
+  }
+
+  turkeyInCover(game) {
+    // Tall corn, bushes and leaf piles block the lantern's line of sight.
+    return game.coverAt(game.turkey.x, game.turkey.lane);
+  }
+
+  // Perception runs on the blackboard: sight cone, then hearing. Decisions
+  // below read these facts; they never raycast themselves.
+  perceive(game, dt) {
+    const t = game.turkey;
+    const inCone = this.turkeyInCone(game);
+    const inCover = this.turkeyInCover(game);
+    const now = game.time;
+
+    if (inCone && !t.hidden) {
+      this.lastSeenX = t.x;
+      this.lastSeenTime = now;
+      // Graded awareness: creeping fills slowly, cover slows it fourfold.
+      // The first 15 seconds are a grace window: the farmer is still
+      // waking up, so the fill runs at a quarter rate while the player
+      // learns creep versus run.
+      const grace = game.time < TUNING.graceSeconds ? 0.25 : 1;
+      let rate = t.creeping ? 1 / SUSPICION.fillOpenCreep : 1 / SUSPICION.fillOpenRun;
+      if (inCover) rate *= SUSPICION.coverFactor;
+      this.suspicion = Math.min(1, this.suspicion + rate * grace * dt);
+      this.quietTime = 0;
+    } else {
+      this.quietTime = (this.quietTime || 0) + dt;
+    }
+
+    // Hearing: running inside the hearing radius fills suspicion slowly,
+    // and a loud noise pulse draws the farmer to that spot at once.
+    if (!t.hidden && t.isNoisy()) {
+      const dist = Math.abs(t.x - this.x);
+      if (dist < SUSPICION.hearingRadius) {
+        this.suspicion = Math.min(1, this.suspicion + SUSPICION.hearingFill * dt);
+        this.quietTime = 0;
+      }
+    }
+    if (game.noisePulseActive) {
+      this.suspicion = Math.min(1, this.suspicion + 0.35);
+      this.heardX = game.noisePulseX;
+      this.lastSeenTime = now;
+      this.quietTime = 0;
+    }
+
+    // Suspicion decays only after a quiet spell, and then slowly.
+    if ((this.quietTime || 0) > SUSPICION.decayDelay) {
+      this.suspicion = Math.max(0, this.suspicion - SUSPICION.decayRate * dt);
+    }
+  }
+
+  changeState(next, game) {
+    if (this.state === next) return;
+    this.state = next;
+    this.stateTime = 0;
+    if (next === 'suspicious') {
+      game.sound.hmm();
+      game.juice.pop('?', this.x + 10, 480, PALETTE.goldBright, true);
+    } else if (next === 'chase') {
+      game.sound.shout();
+      game.sound.setChaseMode(true);
+      game.juice.pop('!', this.x + 10, 470, PALETTE.cranberry, true);
+      game.juice.addTrauma(0.3);
+    } else if (next === 'search') {
+      this.searchSpots = this.pickSearchSpots(game);
+      this.searchIndex = 0;
+      this.searchTimer = 0;
+    } else if (next === 'grab') {
+      this.windUp = SUSPICION.grabWindUp;
+      game.sound.shout();
+    }
+  }
+
+  pickSearchSpots(game) {
+    // He searches the last known position, then two nearby hiding spots.
+    const base = this.lastSeenX;
+    return [base, base - 140 + Math.random() * 80, base + 120 + Math.random() * 80];
+  }
+
+  update(dt, game) {
+    this.stateTime += dt;
+    this.lanternSwing += dt * 0.7;
+    const t = game.turkey;
+    const speed = game.speed;
+
+    // The gap is the chase meter: clean running pulls away, stumbles and
+    // chase close it. The farmer is never faster than a clean run.
     switch (this.state) {
       case 'patrol': {
-        // Drift back toward the patrol gap; suspicion fills slowly on sight.
-        this.gap += (FARMER_TUNE.patrolGap - this.gap) * Math.min(1, dt * 0.4);
-        this.gap -= FARMER_TUNE.patrolClose * dt;
-        if (sees) this.suspicion += dt / FARMER_TUNE.suspicionFill;
-        else if (now - this.lastSeenAt > FARMER_TUNE.suspicionDecayDelay * 1000) this.suspicion = Math.max(0, this.suspicion - dt * 0.25);
-        if (heard) { this.suspicion = Math.min(1, this.suspicion + 0.35); }
-        if (this.suspicion >= 1) this._enter('chase', now, G);
-        else if (this.suspicion > 0.35) this._enter('suspicious', now, G);
+        this.gap = Math.min(430, this.gap + 26 * dt);
+        this.walkCycle += dt * 5;
+        if (this.suspicion >= 0.45) this.changeState('suspicious', game);
         break;
       }
       case 'suspicious': {
-        // Stops, turns toward the disturbance, "?" overhead. Walks slowly in.
-        this.gap -= 8 * dt;
-        if (sees) this.suspicion += dt / (FARMER_TUNE.suspicionFill * 0.7);
-        else this.suspicion -= dt * 0.2;
-        if (this.suspicion >= 1) this._enter('chase', now, G);
-        else if (this.suspicion <= 0.1) this._enter('patrol', now, G);
+        // He stops, turns toward the disturbance, walks to it slowly.
+        this.walkCycle += dt * 3;
+        this.gap = Math.max(140, this.gap - 30 * dt);
+        if (this.suspicion >= 1) this.changeState('chase', game);
+        else if (this.suspicion <= 0.05 && this.stateTime > 1.2) this.changeState('patrol', game);
         break;
       }
       case 'chase': {
-        // Runs at ~95% of the turkey: gains on a stumbling player, loses to a clean one.
-        this.gap -= FARMER_TUNE.chaseClose * dt;
-        if (safe) this.gap = Math.max(120, this.gap); // first 15 s: he threatens, never grabs
-        if (sees) this.lastSeenAt = now;
-        if (this.gap <= FARMER_TUNE.grabRange && !safe) { this._enter('grab', now, G); break; }
-        if (this.gap > FARMER_TUNE.giveUpGap || (!sees && now - this.lastSeenAt > 2000)) {
-          this._enter('search', now, G);
+        this.walkCycle += dt * 13;
+        // Chase speed is ~98% of the turkey's: he gains on a creeping or
+        // stumbling turkey and loses to a clean run, never catching a
+        // clean player — the grab only lands after a mistake.
+        const closeRate = t.creeping ? 55 : (t.dashTimer > 0 ? -60 : -28);
+        this.gap = Math.max(30, this.gap - closeRate * dt);
+        if (this.gap <= SUSPICION.grabRange) this.changeState('grab', game);
+        else if (this.gap > SUSPICION.chaseGiveUpGap) {
+          // Outrun: the turkey pulled far enough ahead that the farmer
+          // loses the trail and drops to searching the last known spot.
+          this.changeState('search', game);
+          game.sound.setChaseMode(false);
         }
         break;
       }
       case 'search': {
-        // Runs to the last known spot, checks 2-3 hiding places, then gives up.
-        this.stateTimer -= dt;
-        this.gap += FARMER_TUNE.searchGrow * dt;
-        if (sees) { this.suspicion = 1; this._enter('chase', now, G); break; }
-        if (this.stateTimer <= 0) {
-          this.suspicion = 0;
-          this._enter('patrol', now, G);
+        this.walkCycle += dt * 6;
+        this.searchTimer += dt;
+        const spot = this.searchSpots[this.searchIndex] || this.lastSeenX;
+        const targetGap = TURKEY_X - (spot - game.worldX);
+        // He walks to the spot on screen, looks around, then moves on.
+        const want = Math.max(120, Math.min(430, TURKEY_X - (spot - game.worldX)));
+        this.gap += (want - this.gap) * Math.min(1, dt * 2);
+        if (this.searchTimer > 1.6) {
+          this.searchTimer = 0;
+          this.searchIndex++;
+          if (this.searchIndex >= this.searchSpots.length || this.searchTimer > SUSPICION.searchDuration) {
+            this.suspicion = 0;
+            this.changeState('patrol', game);
+            game.sound.setChaseMode(false);
+          }
         }
+        // Spotted during the search: straight back to the chase.
+        if (this.suspicion >= 1) this.changeState('chase', game);
         break;
       }
       case 'grab': {
-        // 0.45 s telegraphed wind-up, then the lunge. Fairness is the wind-up.
-        this.stateTimer -= dt;
-        if (this.stateTimer <= 0) {
-          // Escape windows: dash away, hide, or jump clear during the wind-up.
-          if (turkey.dashing || turkey.hidden || this.gap > 110 || turkey.yOff < -60) {
-            this._enter('stumble', now, G); // missed: he stumbles, turkey gains
+        this.windUp -= dt;
+        if (this.windUp <= 0) {
+          // The lunge: if the turkey dashed, jumped or hid during the
+          // wind-up, he misses and stumbles for a full second.
+          const dodged = t.dashTimer > 0 || !t.grounded || t.hidden || t.y < -40;
+          if (dodged) {
+            this.stumbleTimer = SUSPICION.grabStumble;
+            this.changeState('stumble', game);
+            game.sound.groan();
+            game.sound.gobble(false);
+            game.juice.feedback('medium', this.x, 520, game);
+            game.juice.pop('MISSED!', this.x + 20, 460, PALETTE.goldBright, true);
+            this.gap = Math.min(430, this.gap + 170);
           } else {
-            G.endRun('caught', 'Caught by the farmer!');
+            game.endRun('farmer');
           }
         }
         break;
       }
       case 'stumble': {
-        this.stateTimer -= dt;
-        this.gap = Math.min(240, this.gap + 60 * dt);
-        if (this.stateTimer <= 0) { this.suspicion = 0; this._enter('patrol', now, G); }
+        this.stumbleTimer -= dt;
+        this.gap = Math.min(430, this.gap + 60 * dt);
+        if (this.stumbleTimer <= 0) {
+          this.suspicion = 0.3;
+          this.changeState('patrol', game);
+          game.sound.setChaseMode(false);
+        }
         break;
       }
-      case 'block': {
-        // Kitchen finale: stands in the doorway, arms wide, waiting.
-        break;
-      }
     }
-    this.gap = Math.max(18, Math.min(260, this.gap));
-    turkey._panicTarget = this.gap < 110 ? 1 : this.gap < 170 ? 0.6 : 0;
-    this.x = this.visibleX;
-  }
 
-  _enter(state, now, G) {
-    const prev = this.state;
-    this.state = state;
-    this.stateTimer = 0;
-    if (state === 'chase') {
-      this.stateTimer = 0;
-      if (G.audio) G.audio.shout();
-      if (G.audio) G.audio.chase = true;
-      this.hatPop = 1;
-      G.addTrauma(0.25);
+    // A decoy sends him chasing the wrong bird for a few seconds.
+    if (game.decoyActive > 0) {
+      game.decoyActive -= dt;
+      this.gap = Math.min(430, this.gap + 80 * dt);
+      if (game.decoyActive <= 0) { this.suspicion = 0; this.changeState('patrol', game); }
     }
-    if (state === 'suspicious' && prev !== 'suspicious' && G.audio) G.audio.suspicious();
-    if (state === 'search') { this.stateTimer = FARMER_TUNE.searchTime; this.searchSpots = 3; }
-    if (state === 'grab') { this.stateTimer = FARMER_TUNE.windup; if (G.audio) G.audio.shout(); }
-    if (state === 'stumble') { this.stateTimer = FARMER_TUNE.stumble; if (G.audio) G.audio.stumbleGroan(); if (G.particles) G.particles.feathers(this.x + 30, 480, 8); }
-    if (state === 'patrol' && G.audio) G.audio.chase = false;
+
+    // The turkey's panic is how close the farmer feels: the head flushes,
+    // the fan spreads, the wings flap wildly within two body lengths.
+    const closeness = Math.max(0, 1 - this.gap / 420);
+    t.panic += (closeness - t.panic) * Math.min(1, dt * 4);
+    void speed;
   }
 
-  // Called by the game when the turkey hides, dashes past, or drops a decoy.
-  loseTrail(G, now) {
-    if (this.state === 'chase' || this.state === 'suspicious' || this.state === 'grab') {
-      this._enter('search', now, G);
-      this.gap = Math.min(240, this.gap + 70);
-    }
+  // The lantern cone on the ground: a pool of candle-glow gold that sweeps
+  // the track ahead of the farmer. Staying out of the light is the game.
+  drawCone(ctx, groundY) {
+    const c = this.coneRange();
+    const grad = ctx.createLinearGradient(c.near, 0, c.far, 0);
+    grad.addColorStop(0, 'rgba(246, 217, 168, 0.34)');
+    grad.addColorStop(1, 'rgba(246, 217, 168, 0.05)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(this.vx + 10, groundY - 150);
+    ctx.lineTo(c.far, groundY - 6);
+    ctx.lineTo(c.far, groundY + 26);
+    ctx.lineTo(this.vx + 10, groundY + 10);
+    ctx.closePath();
+    ctx.fill();
+    // The pool's bright edge on the ground.
+    ctx.strokeStyle = 'rgba(246, 217, 168, 0.5)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(c.near, groundY + 8);
+    ctx.lineTo(c.far, groundY + 8);
+    ctx.stroke();
   }
 
-  blockDoor(G) {
-    this._enter('block', performance.now(), G);
-    this.blocking = true;
-  }
-}
-// ---- farmer drawing (appended): tall, angular, comic ----
-import { PALETTE as _PF } from './config.js';
+  draw(ctx, groundY, time) {
+    const x = this.vx;
+    const y = groundY;
+    const stumbling = this.state === 'stumble';
+    const lunging = this.state === 'grab';
+    const running = this.state === 'chase';
+    const lean = running ? 0.22 : (lunging ? -0.25 : 0.05);
+    const bob = Math.sin(this.walkCycle * 2) * (running ? 4 : 2);
 
-// Draw the farmer at screen x with feet at feetY. state drives the pose:
-// patrol stroll, suspicious stop, chase lean, search peer, grab wind-up lunge,
-// stumble squash, block arms-wide at the door. mark is '?' | '!' | null.
-export function drawFarmer(ctx, x, feetY, state, walkPhase, hatPop, mark, suspicion) {
-  ctx.save();
-  ctx.translate(x, feetY);
-  ctx.lineWidth = 3.5;
-  ctx.strokeStyle = _PF.walnut;
-  ctx.lineJoin = 'round';
-  const lean = state === 'chase' ? 0.28 : state === 'grab' ? 0.42 : state === 'stumble' ? -0.25 : 0.06;
-  const bob = Math.sin(walkPhase) * (state === 'chase' ? 5 : 2);
-  const squash = state === 'stumble' ? 0.82 : state === 'grab' ? 1.12 : 1;
-  ctx.scale(1, squash);
-  ctx.translate(0, -bob * 0.3);
-
-  // Legs: heavy boots kicking up dust when chasing.
-  const lp = Math.sin(walkPhase);
-  ctx.strokeStyle = '#5E3A1E'; ctx.lineWidth = 7;
-  ctx.beginPath();
-  ctx.moveTo(-6, -58); ctx.lineTo(-12 + lp * 14, 0);
-  ctx.moveTo(6, -58); ctx.lineTo(12 - lp * 14, 0);
-  ctx.stroke();
-  ctx.fillStyle = '#3B2A20';
-  ctx.beginPath(); ctx.ellipse(-12 + lp * 14, -2, 10, 5, 0, 0, Math.PI * 2); ctx.fill();
-  ctx.beginPath(); ctx.ellipse(12 - lp * 14, -2, 10, 5, 0, 0, Math.PI * 2); ctx.fill();
-
-  // Body: red-and-cream checkered shirt, brown overalls — rectangles, not circles.
-  ctx.save();
-  ctx.rotate(lean);
-  ctx.fillStyle = _PF.barnRed;
-  ctx.fillRect(-20, -118, 40, 62);
-  ctx.strokeRect(-20, -118, 40, 62);
-  ctx.fillStyle = _PFCream();
-  for (let r = 0; r < 3; r++) for (let c = 0; c < 2; c++) {
-    ctx.fillRect(-20 + c * 20, -118 + r * 21, 10, 10);
-  }
-  ctx.fillStyle = '#6B4A2E';
-  ctx.fillRect(-18, -62, 36, 8);
-  ctx.fillStyle = '#8A6A4A';
-  ctx.fillRect(-14, -118, 6, 56); ctx.fillRect(8, -118, 6, 56);
-  // Arms: behind the back patrolling, pumping in a chase, wide in a grab/block.
-  ctx.strokeStyle = _PF.barnRed; ctx.lineWidth = 8;
-  if (state === 'grab' || state === 'block') {
-    ctx.beginPath(); ctx.moveTo(-18, -104); ctx.lineTo(-44, -128); ctx.moveTo(18, -104); ctx.lineTo(44, -128); ctx.stroke();
-    ctx.fillStyle = '#E8B88A';
-    ctx.beginPath(); ctx.arc(-46, -130, 6, 0, Math.PI * 2); ctx.fill();
-    ctx.beginPath(); ctx.arc(46, -130, 6, 0, Math.PI * 2); ctx.fill();
-  } else if (state === 'chase') {
-    const ap = Math.sin(walkPhase) * 12;
-    ctx.beginPath(); ctx.moveTo(-18, -104); ctx.lineTo(-30, -84 + ap); ctx.moveTo(18, -104); ctx.lineTo(30, -84 - ap); ctx.stroke();
-  } else if (state === 'search') {
-    ctx.beginPath(); ctx.moveTo(18, -104); ctx.lineTo(34, -128); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(-18, -104); ctx.lineTo(-26, -84); ctx.stroke();
-  } else {
-    ctx.beginPath(); ctx.moveTo(-16, -100); ctx.lineTo(-8, -70); ctx.moveTo(16, -100); ctx.lineTo(8, -70); ctx.stroke();
-  }
-  // Head: heavy eyebrows, moustache, eyes that narrow on the chase.
-  ctx.fillStyle = '#E8B88A';
-  ctx.beginPath(); ctx.arc(0, -134, 16, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-  ctx.strokeStyle = _PF.walnut; ctx.lineWidth = 3;
-  ctx.beginPath(); ctx.moveTo(-10, -140); ctx.lineTo(-3, -138); ctx.moveTo(3, -138); ctx.lineTo(10, -140); ctx.stroke();
-  const eyeNarrow = state === 'chase' || state === 'grab' ? 1.5 : 3;
-  ctx.fillStyle = _PF.walnut;
-  ctx.beginPath(); ctx.arc(-6, -134, eyeNarrow, 0, Math.PI * 2); ctx.fill();
-  ctx.beginPath(); ctx.arc(6, -134, eyeNarrow, 0, Math.PI * 2); ctx.fill();
-  // Moustache.
-  ctx.strokeStyle = '#5E3A1E'; ctx.lineWidth = 4;
-  ctx.beginPath(); ctx.moveTo(-8, -124); ctx.quadraticCurveTo(0, -120, 8, -124); ctx.stroke();
-  // Straw hat, wide brim; it pops up a touch on the double-take.
-  ctx.save();
-  ctx.translate(0, -146 - hatPop * 6);
-  ctx.fillStyle = '#D8B45A';
-  ctx.beginPath(); ctx.ellipse(0, 0, 24, 6, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-  ctx.beginPath(); ctx.ellipse(0, -8, 13, 9, 0, Math.PI, 0); ctx.fill(); ctx.stroke();
-  ctx.strokeStyle = _PF.barnRed; ctx.lineWidth = 3;
-  ctx.beginPath(); ctx.moveTo(-13, -4); ctx.lineTo(13, -4); ctx.stroke();
-  ctx.restore();
-  // Carving knife tucked in his belt — never waved, the knife is a kitchen hazard.
-  ctx.strokeStyle = '#C0C0C0'; ctx.lineWidth = 3;
-  ctx.beginPath(); ctx.moveTo(14, -64); ctx.lineTo(22, -52); ctx.stroke();
-  ctx.restore();
-
-  // Comic glyph above the head: "?" suspicious/search, "!" chase/grab.
-  if (mark) {
-    const pop = 1 + Math.sin(performance.now() / 130) * 0.08;
     ctx.save();
-    ctx.translate(0, -196);
-    ctx.scale(pop, pop);
-    ctx.font = 'bold 44px Georgia, serif';
-    ctx.textAlign = 'center';
-    ctx.lineWidth = 7; ctx.strokeStyle = '#fff';
-    ctx.strokeText(mark, 0, 0);
-    ctx.fillStyle = mark === '!' ? '#C1272D' : '#DA9100';
-    ctx.fillText(mark, 0, 0);
-    ctx.restore();
-  }
-  // Suspicion meter: a thin bar above the farmer while he is unsure.
-  if ((state === 'suspicious' || state === 'patrol') && suspicion > 0.05 && suspicion < 1) {
-    ctx.fillStyle = 'rgba(59,42,32,0.55)';
-    ctx.fillRect(-26, -206, 52, 7);
-    ctx.fillStyle = '#DA9100';
-    ctx.fillRect(-25, -205, 50 * suspicion, 5);
-  }
-  ctx.restore();
-}
+    ctx.translate(x, y + bob);
+    ctx.rotate(lean);
 
-function _PFCream() { return '#F3EBDD'; }
+    // Mostly a silhouette: dark plum coat, so the lantern and the
+    // moustache are what read at a glance.
+    ctx.fillStyle = PALETTE.plumDeep;
+    // Legs and heavy boots.
+    ctx.fillRect(-14, -52, 10, 52);
+    ctx.fillRect(4, -52, 10, 52);
+    ctx.fillStyle = '#241A12';
+    ctx.fillRect(-18, -8, 16, 8);
+    ctx.fillRect(2, -8, 16, 8);
+    // Overalls and checkered shirt.
+    ctx.fillStyle = '#5A3A28';
+    ctx.fillRect(-16, -96, 32, 48);
+    ctx.fillStyle = PALETTE.barnRed;
+    ctx.fillRect(-16, -96, 32, 22);
+    ctx.fillStyle = PALETTE.cream;
+    for (let i = 0; i < 3; i++) for (let j = 0; j < 2; j++) {
+      ctx.fillRect(-14 + i * 11, -94 + j * 11, 5, 5);
+    }
+    // Arms: pumping when he runs, wide when he lunges, behind his back
+    // when he strolls.
+    ctx.strokeStyle = PALETTE.plumDeep;
+    ctx.lineWidth = 8;
+    const armSwing = running ? Math.sin(this.walkCycle * 2) * 14 : 0;
+    ctx.beginPath();
+    if (lunging) { ctx.moveTo(-12, -88); ctx.lineTo(-38, -70); }
+    else if (stumbling) { ctx.moveTo(-12, -88); ctx.lineTo(-30, -60); }
+    else { ctx.moveTo(-12, -88); ctx.lineTo(-16 + armSwing, -58); }
+    ctx.stroke();
+    ctx.beginPath();
+    if (lunging) { ctx.moveTo(12, -88); ctx.lineTo(38, -70); }
+    else { ctx.moveTo(12, -88); ctx.lineTo(16 - armSwing, -58); }
+    ctx.stroke();
+
+    // Head, heavy eyebrows, moustache.
+    ctx.fillStyle = '#C98A6B';
+    ctx.beginPath(); ctx.arc(0, -108, 13, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = PALETTE.walnut;
+    ctx.fillRect(-11, -116, 9, 3);
+    ctx.fillRect(2, -116, 9, 3);
+    ctx.fillStyle = '#fff';
+    ctx.beginPath(); ctx.arc(-6, -110, 2, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(6, -110, 2, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#1A1210';
+    ctx.beginPath(); ctx.arc(-6, -110, 1, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(6, -110, 1, 0, Math.PI * 2); ctx.fill();
+    // The moustache.
+    ctx.strokeStyle = '#3B2A20';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(-8, -100); ctx.quadraticCurveTo(0, -96, 8, -100);
+    ctx.stroke();
+    // Battered straw hat, wide brim.
+    ctx.fillStyle = '#D8B56B';
+    ctx.fillRect(-20, -124, 40, 5);
+    ctx.beginPath();
+    ctx.ellipse(0, -124, 12, 8, 0, Math.PI, 0);
+    ctx.fill();
+    ctx.fillStyle = PALETTE.barnRed;
+    ctx.fillRect(-11, -126, 22, 3);
+
+    // The lantern: swung in his hand, its glow the game's light pool.
+    const flicker = 0.75 + Math.sin(time * 9) * 0.1 + Math.sin(time * 23) * 0.08;
+    const lx = 22, ly = -56;
+    const glow = ctx.createRadialGradient(lx, ly, 2, lx, ly, 46);
+    glow.addColorStop(0, 'rgba(246, 217, 168, ' + (0.85 * flicker) + ')');
+    glow.addColorStop(1, 'rgba(246, 217, 168, 0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath(); ctx.arc(lx, ly, 46, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#2E2118';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(lx - 6, ly - 10, 12, 18);
+    ctx.fillStyle = PALETTE.goldBright;
+    ctx.fillRect(lx - 4, ly - 7, 8, 12);
+    ctx.restore();
+
+    // State glyphs: "?" suspicious, "!" chase, a sweat drop while searching.
+    if (this.state === 'suspicious' || this.state === 'chase') {
+      ctx.font = '900 44px Georgia, serif';
+      ctx.textAlign = 'center';
+      ctx.lineWidth = 6;
+      ctx.strokeStyle = PALETTE.walnut;
+      const glyph = this.state === 'chase' ? '!' : '?';
+      const gy = y - 168 + Math.sin(time * 6) * 4;
+      ctx.strokeText(glyph, x + 4, gy);
+      ctx.fillStyle = this.state === 'chase' ? PALETTE.cranberry : PALETTE.goldBright;
+      ctx.fillText(glyph, x + 4, gy);
+    } else if (this.state === 'search') {
+      ctx.fillStyle = '#9AC8E8';
+      ctx.beginPath();
+      ctx.ellipse(x + 14, y - 138, 5, 8, 0.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+}

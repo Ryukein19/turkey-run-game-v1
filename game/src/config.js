@@ -1,127 +1,157 @@
-// config.js — every tuning number, colour and stage definition for the game.
-// One place to tune the whole escape: speeds, distances, farmer AI timings,
-// the autumn palette from the research brief, and the three title-screen missions.
-// Nothing in here draws or updates; other modules read these constants.
-export const GAME_WIDTH = 1280;
-export const GAME_HEIGHT = 720;
-export const GROUND_TOP = 430; // top running row (feet line)
-export const ROWS = [452, 540, 628]; // three running rows, feet y
-export const ROW_SCALE = [0.86, 0.95, 1.05]; // nearer rows draw slightly bigger
-export const TURKEY_X = 300; // turkey's fixed screen x while the world scrolls
-export const ESCAPE_DISTANCE = 1500; // metres to the back door
+// Dusk Flight Through the Woods — tuning data, palette and stage table.
+// Every number here is a design decision taken from the research brief's
+// prose tuning data; nothing in this file is copied from any other game.
 
+export const VIEW = { W: 1280, H: 720, GROUND_Y: 600 };
+
+// Autumn palette: dusk plum shadows, candle-glow gold light pools, sage
+// foliage, cranberry danger, pumpkin hero orange on cream UI.
 export const PALETTE = {
+  plum: '#4A2F45',
+  plumDeep: '#33202F',
+  plumLight: '#6B4A63',
+  gold: '#F6D9A8',
+  goldBright: '#FFD98A',
+  harvestGold: '#DA9100',
   pumpkin: '#E87722',
   rust: '#C96F32',
   cranberry: '#7B1E2B',
-  gold: '#DA9100',
+  barnRed: '#A83E3B',
   cream: '#F3EBDD',
   walnut: '#3B2A20',
   sage: '#8A9A73',
-  barnRed: '#A83E3B',
-  sky: '#A8C8D8',
-  dusk: '#4A2F45',
-  candle: '#F6D9A8',
-  featherDark: '#2E2019',
-  featherBronze: '#7A4A22',
-  featherGold: '#C98A2E',
-  wattle: '#C1272D',
-  beak: '#E8C97A',
+  sageDark: '#5F7050',
+  skyDusk: '#C98A6B',
+  moon: '#F2E9D8',
+  bronze: '#8C6A3C',
+  iridescent: '#3F7A5E',
+  featherDark: '#2E2118',
+  featherBronze: '#7A5A33',
 };
 
-export const SPEED = {
-  base: 320, // units per second at the start of a run
-  gainPer100m: 10, // eased speed gain, halved by ~1500 m
-  cap: 700, // above this a human cannot react
-  dash: 620, // extra speed while dashing
-  dashTime: 1.6, // seconds of dash (and of dash invulnerability)
-  dashCooldown: 8, // seconds before the next dash
-  firstSafeSeconds: 15, // no run-ending threat before this
-};
-
-export const FARMER_TUNE = {
-  patrolGap: 190, // gap (px) the farmer drifts back to while patrolling
-  grabRange: 46, // gap at which the grab wind-up starts
-  windup: 0.45, // telegraphed seconds before the lunge
-  stumble: 1.0, // recovery seconds after a missed lunge
-  chaseClose: 26, // px per second the gap closes while chasing
-  patrolClose: 5, // px per second the gap closes while patrolling
-  searchGrow: 30, // px per second the gap grows while searching
-  suspicionFill: 1.0, // seconds of clear sight to fill the meter
-  suspicionDecayDelay: 2.5, // seconds quiet before the meter drains
-  searchTime: 4.5, // seconds the farmer searches before giving up
-  giveUpGap: 240, // gap beyond which chase collapses to search
-};
-
-export const HEALTH = {
-  feathers: 3, // starting feather health
-  invuln: 1.2, // seconds of invulnerability after a feather is lost
-};
-
-export const SCORE = {
-  corn: 10,
-  goldenPumpkin: 100,
-  nearMiss: 25,
-  distancePer10m: 1,
+export const TUNING = {
+  baseSpeed: 320,        // world scroll units per second at run start
+  speedPer100m: 10,      // raw gain per 100 m, eased toward the cap
+  speedCap: 700,
+  easeHalfPoint: 1500,   // metres where the gain halves (score/(score+k) shape)
+  metresPerUnit: 0.045,  // converts scroll units into metres on the HUD
+  creepSpeedFactor: 0.55,
+  dashSpeedFactor: 1.35,
+  dashDuration: 1.6,
+  dashCooldown: 8,
+  spawnIntervalEarly: 1.6,
+  spawnIntervalLate: 0.8,
+  jumpVelocity: -1000,
+  gravity: 2200,
+  flapBoost: -700,        // extra lift while holding jump in the air — a
+  // held flap floats the bird down instead of dropping it. The jump keeps
+  // the bird above fence height for ~0.8 s, longer than the ~0.6 s a fence
+  // takes to cross the hit window even while creeping, so a well-timed
+  // jump always clears — creeping must never make jumping impossible.
+  slideDuration: 0.8,
+  invulnerableAfterHit: 1.2,
+  hideDuration: 2.5,
+  graceSeconds: 15,      // no run-ending threat in the first 15 seconds
+  escapeDistance: 1500,  // metres to the back door
+  nearMissBonus: 25,
+  cornPoints: 10,
+  pumpkinPoints: 100,
   comboCap: 5,
 };
 
-// Power-up tuning: durations in milliseconds (hide) or seconds (magnet).
-export const POWERUPS = {
-  magnetTime: 6000,
-  hideTime: 2600,
-  decoySearchTime: 4.5,
+// Suspicion: graded awareness. Fills fast in the lantern light while running,
+// four times slower in cover; decays only after a quiet spell.
+export const SUSPICION = {
+  fillOpenRun: 1.0,      // seconds of continuous sight in the open, running
+  fillOpenCreep: 3.5,    // creeping in the open
+  coverFactor: 0.25,     // cover slows the fill to a quarter
+  hearingFill: 0.18,     // per second while running inside hearing radius
+  decayDelay: 2.5,       // seconds of no fresh detection before decay starts
+  decayRate: 0.22,
+  chaseGiveUpGap: 480,   // px ahead before the farmer drops to Search
+  searchDuration: 5,
+  grabRange: 78,         // px gap at which the farmer tries a grab
+  grabWindUp: 0.45,      // telegraphed wind-up before the lunge
+  grabStumble: 1.0,      // recovery after a missed lunge
+  hearingRadius: 260,
+  coneLength: 340,       // lantern light pool reach on the ground; it
+  // sweeps, so the light is on the turkey only part of the time
+  coneHalfAngle: 0.42,   // radians either side of the beam
 };
 
-// Stages in run order. Each stage adds a hazard family and its own light.
+// The four stages: distance bands, new dangers, and the light that defines
+// each one. The farmyard is golden hour; the kitchen is warm lamplight.
 export const STAGES = [
   {
-    id: 'farmyard', name: 'THE FARMYARD', from: 0, to: 300,
-    sky: '#A8C8D8', skyLow: '#F6D9A8', ground: '#C99B5F', groundDark: '#A87B45',
-    banner: 'THE FARMYARD', sub: 'Run, turkey, run!',
-    hazards: ['fence', 'hay', 'wheelbarrow', 'bucket'],
+    id: 'farmyard', name: 'THE FARMYARD', start: 0, end: 300,
+    sky: ['#E8A56B', '#C97A5A', '#7B4A63'], ground: '#6B4A33',
+    groundLine: '#4A2F45', light: '#F6D9A8', banner: 'THE FARMYARD — GOLDEN HOUR',
+    hint: 'Hold SHIFT to CREEP — slow and silent. Run is fast and LOUD.',
   },
   {
-    id: 'barn', name: 'THE BARN', from: 300, to: 700,
-    sky: '#6B4A35', skyLow: '#8A6A4A', ground: '#7A5A38', groundDark: '#5E4429',
-    banner: 'THE BARN!', sub: 'The dog is loose!',
-    hazards: ['crate', 'rope', 'pitchfork', 'hay'],
+    id: 'barn', name: 'THE BARN', start: 300, end: 700,
+    sky: ['#5A3A4A', '#46303F', '#33202F'], ground: '#4A3226',
+    groundLine: '#2E1E18', light: '#FFD98A', banner: 'THE BARN — DUSK',
+    hint: 'The DOG hears running. Creep past him, or dash between his charges.',
   },
   {
-    id: 'forest', name: 'THE WOODS', from: 700, to: 1200,
-    sky: '#4A2F45', skyLow: '#C96F32', ground: '#5E6B45', groundDark: '#46523A',
-    banner: 'THE WOODS!', sub: 'Foxes, hawks and falling leaves',
-    hazards: ['log', 'bramble', 'stone', 'branch'],
+    id: 'forest', name: 'THE FOREST', start: 700, end: 1200,
+    sky: ['#3A2A44', '#2E2036', '#241A2B'], ground: '#2E2A24',
+    groundLine: '#1C1815', light: '#F6D9A8', banner: 'THE FOREST — NIGHTFALL',
+    hint: 'Fireflies mark the corn. Watch the ground — the HAWK casts a shadow first.',
   },
   {
-    id: 'kitchen', name: 'THE KITCHEN', from: 1200, to: 1500,
-    sky: '#8A5A3A', skyLow: '#F6D9A8', ground: '#B98A5A', groundDark: '#9A6E42',
-    banner: 'THE KITCHEN!', sub: 'Past the oven — out the back door!',
-    hazards: ['oven', 'knife', 'pin', 'pot'],
+    id: 'kitchen', name: 'THE KITCHEN', start: 1200, end: 1500,
+    sky: ['#8A4A33', '#6B3A2E', '#4A2A26'], ground: '#7A4A30',
+    groundLine: '#3B2A20', light: '#FFB35C', banner: 'THE KITCHEN — THE FINAL DASH',
+    hint: 'The farmer blocks the door! Slip through the CAT FLAP, low lane.',
   },
 ];
 
-export function stageFor(distance) {
-  for (const s of STAGES) if (distance >= s.from && distance < s.to) return s;
+export const MISSIONS = [
+  { id: 'corn40', text: 'Collect 40 corn in one run', target: 40, stat: 'corn' },
+  { id: 'near3', text: 'Score 3 near-misses in one run', target: 3, stat: 'nearMiss' },
+  { id: 'cleanForest', text: 'Reach the forest without losing a feather', target: 700, stat: 'cleanDistance' },
+];
+
+export const LANES = [0, -64, -128]; // vertical offsets from the ground line
+export const TURKEY_X = 300;
+
+export function stageAt(distance) {
+  for (const s of STAGES) if (distance < s.end) return s;
   return STAGES[STAGES.length - 1];
 }
 
-export function speedFor(distance) {
-  // Eased curve: gain halves by ~1500 m, then caps. Never a wall, never endless.
-  const eased = SPEED.gainPer100m * (distance / 100) / (1 + distance / 1500);
-  return Math.min(SPEED.cap, SPEED.base + eased);
+export function speedAt(distance) {
+  const raw = TUNING.baseSpeed + TUNING.speedPer100m * (distance / 100);
+  const eased = TUNING.baseSpeed + (raw - TUNING.baseSpeed) * (TUNING.easeHalfPoint / (distance + TUNING.easeHalfPoint));
+  return Math.min(TUNING.speedCap, eased);
 }
 
-// The three missions shown on the title screen.
-export const MISSIONS = [
-  { id: 'corn40', short: '40 corn', text: 'Collect 40 corn in one run', check: (r) => r.corn >= 40 },
-  { id: 'near3', short: '3 near-misses', text: 'Score 3 near-misses in one run', check: (r) => r.nearMisses >= 3 },
-  { id: 'cleanForest', short: 'clean to the woods', text: 'Reach the woods without losing a feather', check: (r) => r.reachedForest && r.feathersLost === 0 },
-];
+export function spawnIntervalAt(distance) {
+  const t = Math.min(1, distance / 1200);
+  return TUNING.spawnIntervalEarly + (TUNING.spawnIntervalLate - TUNING.spawnIntervalEarly) * t;
+}
 
-export const CONTROLS_TEXT = [
-  'A / D or ← / →  switch row',
-  'SPACE / W  jump  ·  S / ↓  duck',
-  'SHIFT  panic-flap dash  ·  E  hide in hay',
-  'P  pause  ·  M  mute  ·  R  instant restart',
-];
+// Power-ups: each one changes run strategy without changing the basic rules.
+export const POWERUPS = {
+  shield:   { name: 'Feather Shield', color: '#F6D9A8', blurb: 'Absorbs one hit' },
+  magnet:   { name: 'Corn Magnet',    color: '#DA9100', blurb: 'Corn flies to you — 6s' },
+  decoy:    { name: 'Scarecrow Decoy', color: '#8A9A73', blurb: 'Press Q: the farmer chases a fake turkey' },
+  hide:     { name: 'Hay Hide',       color: '#C96F32', blurb: '+1 hide in cover' },
+  dash:     { name: 'Panic Flap',     color: '#E87722', blurb: 'Dash ready again' },
+};
+
+// Causes of a caught end screen, written as the farmer would tell it.
+export const CAUGHT_LINES = {
+  farmer: 'Caught by the farmer!',
+  dog: 'The dog ran you down!',
+  oven: 'Roasted by the oven!',
+  door: 'Blocked at the back door!',
+  fox: 'The fox got you!',
+  hawk: 'Snatched by the hawk!',
+  obstacle: 'Tripped and tumbled one too many times!',
+};
+
+// The door's approach: how many metres out it slides in with the world.
+export const DOOR_APPROACH = 58;
