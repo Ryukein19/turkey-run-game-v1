@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="The Great Farmyard Dash — an original turkey escape game: outrun the farmer, dodge the oven and the carving knife, escape out the back door.">
+<link rel="icon" href="data:,">
+<title>The Great Farmyard Dash — a turkey escape game</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #3B2A20; height: 100%; }
+  body { display: flex; align-items: center; justify-content: center; min-height: 100vh; font-family: Georgia, serif; }
+  #wrap { position: relative; width: min(1280px, 100vw); }
+  canvas { display: block; width: 100%; height: auto; background: #A8C8D8; cursor: pointer; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; }
+  #hint { color: #F3EBDD; text-align: center; font-size: 14px; padding: 8px 12px 0; line-height: 1.5; }
+  #hint b { color: #DA9100; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="game" width="1280" height="720"></canvas>
+  <div id="hint"><b>SPACE</b> jump &nbsp;·&nbsp; <b>A / D</b> switch row &nbsp;·&nbsp; <b>S</b> duck &nbsp;·&nbsp; <b>SHIFT</b> panic-flap dash &nbsp;·&nbsp; <b>E</b> hide in hay &nbsp;·&nbsp; <b>P</b> pause &nbsp;·&nbsp; <b>M</b> mute &nbsp;·&nbsp; <b>R</b> restart — outrun the farmer, dodge the oven and the carving knife, escape out the back door!</div>
+</div>
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>
